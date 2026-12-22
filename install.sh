@@ -14,7 +14,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -
 
 # Add ~/.local/bin to ~/.zshrc if not already present
 if ! grep -q 'export PATH="$HOME/.local/bin:$PATH"' ~/.zshrc 2>/dev/null; then
-  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >>~/.zshrc
 fi
 
 # 3. Set up Docker's official repository and GPG key
@@ -25,8 +25,8 @@ sudo chmod a+r /etc/apt/keyrings/docker.asc
 
 echo \
   "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
-  $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
-  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+  $(. /etc/os-release && echo "$VERSION_CODENAME") stable" |
+  sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
 
 # 4. Install Docker Engine & Docker Compose plugin
 sudo apt-get update
@@ -42,5 +42,14 @@ sudo chown -R 1000:1000 ./n8n-data
 # 7. Install lazydocker
 curl https://raw.githubusercontent.com/jesseduffield/lazydocker/master/scripts/install_update_linux.sh | bash
 
-echo "Installation complete! Restart your terminal (or run 'exec zsh') to apply PATH and Docker group changes."
+curl -fsSL https://mise.run/zsh | sh
+mise trust
+mise install
+uv init --no-workspace
+uv add langchain langchain-openai
+mise reshim
 
+echo 'eval "$(mise activate zsh)"' >>~/.zshrc
+# source ~/.zshrc
+
+echo "Installation complete! Restart your terminal (or run 'exec zsh') to apply PATH and Docker group changes."

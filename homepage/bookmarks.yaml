@@ -1,0 +1,24 @@
+---
+# For configuration options and examples, please see:
+# https://gethomepage.dev/configs/bookmarks
+
+- Developer:
+    - Github:
+        - icon: si-github
+          href: https://github.com/
+    - Roadmap.sh:
+        - icon: mdi-map-outline
+          href: https://roadmap.sh/
+    - Personal Website:
+        - icon: mdi-web
+          href: https://ryancsmith.dev/
+- Entertainment:
+    - YouTube:
+        - icon: si-youtube
+          href: https://youtube.com/
+    - Crunchyroll:
+        - icon: si-crunchyroll
+          href: https://www.crunchyroll.com/
+    - HIDIVE:
+        - icon: mdi-television-play
+          href: https://www.hidive.com/

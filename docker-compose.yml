@@ -1,7 +1,7 @@
 services:
   homeassistant:
     container_name: homeassistant
-    image: ghcr.io/home-assistant/home-assistant:stable
+    image: ghcr.io/home-assistant/home-assistant:2026.12.3
     restart: unless-stopped
     stop_grace_period: 60s
     privileged: true
@@ -16,22 +16,168 @@ services:
       - /run/dbus:/run/dbus:ro
 
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.25
     container_name: ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ./ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
     restart: unless-stopped
 
-  n8n:
-    image: docker.n8n.io/n8nio/n8n:latest
-    container_name: n8n
+  assistant-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: assistant-api
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
     ports:
-      - "5678:5678"
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
     environment:
-      - TZ=Europe/London
+      OLLAMA_BASE_URL: http://ollama:11434
+      HOME_ASSISTANT_URL: "${HOME_ASSISTANT_DOCKER_URL:-http://host.docker.internal:8123}"
+      LANGSMITH_TRACING: "${LANGSMITH_TRACING:-false}"
+      LANGSMITH_PROJECT: "${LANGSMITH_PROJECT:-langchain-app}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:3.7.4
+    container_name: n8n
+    environment:
+      TZ: Europe/London
+      N8N_HOST: "n8n.${LAN_DOMAIN:-homelab.home.arpa}"
+      N8N_PROTOCOL: https
+      N8N_PROXY_HOPS: "1"
+      WEBHOOK_URL: "https://n8n.${LAN_DOMAIN:-homelab.home.arpa}/"
     volumes:
       - ./n8n-data:/home/node/.n8n
     restart: unless-stopped
 
+  pihole:
+    image: pihole/pihole:2026.12.0
+    container_name: pihole
+    hostname: pihole
+    ports:
+      - "${LAN_BIND_IP:-127.0.0.1}:53:53/tcp"
+      - "${LAN_BIND_IP:-127.0.0.1}:53:53/udp"
+    environment:
+      TZ: Europe/London
+      FTLCONF_webserver_api_password: "${PIHOLE_WEBPASSWORD:?Set PIHOLE_WEBPASSWORD in .env}"
+      FTLCONF_dns_listeningMode: ALL
+      FTLCONF_dns_upstreams: "9.9.9.9;149.112.112.112"
+    volumes:
+      - ./pihole-data:/etc/pihole
+    healthcheck:
+      test: ["CMD-SHELL", "pihole status"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  whisper:
+    image: rhasspy/wyoming-whisper:3.13.0
+    container_name: whisper
+    ports:
+      - "${LAN_BIND_IP:-127.0.0.1}:10300:10300"
+    command: ["--model", "base", "--language", "en"]
+    volumes:
+      - ./whisper-data:/data
+    restart: unless-stopped
+
+  piper:
+    image: rhasspy/wyoming-piper:2.5.7
+    container_name: piper
+    ports:
+      - "${LAN_BIND_IP:-127.0.0.1}:10200:10200"
+    command: ["--voice", "en_US-lessac-medium"]
+    volumes:
+      - ./piper-data:/data
+    restart: unless-stopped
+
+  obsidian:
+    image: lscr.io/linuxserver/obsidian:1.15.1
+    container_name: obsidian
+    environment:
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      TZ: Europe/London
+      CUSTOM_USER: obsidian
+      PASSWORD: "${OBSIDIAN_PASSWORD:?Set OBSIDIAN_PASSWORD in .env}"
+    volumes:
+      - ./obsidian-data/config:/config
+      - ./obsidian-data/vaults:/vaults
+    shm_size: "1gb"
+    restart: unless-stopped
+
+  homepage:
+    image: ghcr.io/gethomepage/homepage:v2.11.0
+    container_name: homepage
+    environment:
+      HOMEPAGE_ALLOWED_HOSTS: "${HOMEPAGE_ALLOWED_HOSTS:-homelab.home.arpa,homepage.homelab.home.arpa}"
+      HOMEPAGE_VAR_LAN_DOMAIN: "${LAN_DOMAIN:-homelab.home.arpa}"
+    volumes:
+      - ./homepage:/app/config
+    restart: unless-stopped
+
+  ntfy:
+    image: binwiederhier/ntfy:v2.38
+    container_name: ntfy
+    command: ["serve"]
+    environment:
+      NTFY_BASE_URL: "${NTFY_BASE_URL:-https://ntfy.homelab.home.arpa}"
+      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+      NTFY_AUTH_FILE: /var/cache/ntfy/user.db
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+      NTFY_BEHIND_PROXY: "true"
+    volumes:
+      - ./ntfy-data:/var/cache/ntfy
+    restart: unless-stopped
+
+  dozzle:
+    image: amir20/dozzle:v11.6.4
+    container_name: dozzle
+    environment:
+      DOZZLE_NO_ANALYTICS: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    container_name: caddy
+    ports:
+      - "${LAN_BIND_IP:-127.0.0.1}:80:80/tcp"
+      - "${LAN_BIND_IP:-127.0.0.1}:443:443/tcp"
+      - "${LAN_BIND_IP:-127.0.0.1}:443:443/udp"
+    environment:
+      LAN_DOMAIN: "${LAN_DOMAIN:-homelab.home.arpa}"
+      LAN_BIND_IP: "${LAN_BIND_IP:-127.0.0.1}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-data:/data
+      - ./caddy-config:/config
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      default:
+        ipv4_address: "${CADDY_NETWORK_IP:-172.30.0.254}"
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${CADDY_NETWORK_SUBNET:-172.30.0.0/24}"
+          ip_range: "${CADDY_NETWORK_IP_RANGE:-172.30.0.0/25}"

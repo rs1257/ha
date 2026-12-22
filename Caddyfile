@@ -1,0 +1,35 @@
+{
+	local_certs
+}
+
+{$LAN_DOMAIN}, homepage.{$LAN_DOMAIN} {
+	reverse_proxy homepage:3000
+}
+
+homeassistant.{$LAN_DOMAIN} {
+	reverse_proxy host.docker.internal:8123
+}
+
+n8n.{$LAN_DOMAIN} {
+	reverse_proxy n8n:5678
+}
+
+obsidian.{$LAN_DOMAIN} {
+	reverse_proxy obsidian:3000
+}
+
+pihole.{$LAN_DOMAIN} {
+	reverse_proxy pihole:80
+}
+
+ntfy.{$LAN_DOMAIN} {
+	reverse_proxy ntfy:80
+}
+
+dozzle.{$LAN_DOMAIN} {
+	reverse_proxy dozzle:8080
+}
+
+{$LAN_BIND_IP} {
+	reverse_proxy homepage:3000
+}

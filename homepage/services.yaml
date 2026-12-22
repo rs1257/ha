@@ -1,0 +1,35 @@
+- Home Automation:
+    - Home Assistant:
+        icon: si-homeassistant
+        href: https://homeassistant.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Home automation
+    - Wyoming Whisper:
+        icon: mdi-microphone
+        href: https://homeassistant.{{HOMEPAGE_VAR_LAN_DOMAIN}}/config/voice-assistants
+        description: Speech-to-text endpoint on port 10300
+    - Wyoming Piper:
+        icon: mdi-volume-high
+        href: https://homeassistant.{{HOMEPAGE_VAR_LAN_DOMAIN}}/config/voice-assistants
+        description: Text-to-speech endpoint on port 10200
+- Productivity:
+    - n8n:
+        icon: si-n8n
+        href: https://n8n.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Workflow automation
+    - Obsidian:
+        icon: si-obsidian
+        href: https://obsidian.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Notes vault
+- Network & Monitoring:
+    - Pi-hole:
+        icon: si-pihole
+        href: https://pihole.{{HOMEPAGE_VAR_LAN_DOMAIN}}/admin
+        description: DNS filtering
+    - ntfy:
+        icon: si-ntfy
+        href: https://ntfy.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Notifications
+    - Dozzle:
+        icon: mdi-text-box-search-outline
+        href: https://dozzle.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Container logs

@@ -49,4 +49,3 @@ ollama-chat model="llama3.2": _ensure-docker
 # Remove an Ollama model (e.g., just ollama-rm llama3.2)
 ollama-rm model: _ensure-docker
     docker exec -it ollama ollama rm {{model}}
-

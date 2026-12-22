@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "chatbot": "./src/ha/studio.py:chatbot",
+    "home_assistant_agent": "./src/ha/studio.py:home_assistant_agent"
+  }
+}
