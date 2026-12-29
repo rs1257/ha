@@ -139,7 +139,8 @@ HAOS backup. The installer does not copy or change the existing WSL deployment.
 
 The installer generates the Obsidian password and stores persistent service
 data and its `.env` at `/var/lib/ha-proxmox-stack/data` on the Proxmox host.
-The deployment does not use Pi-hole as DNS. After HAOS onboarding, set
+AdGuard Home is included as a LAN DNS resolver. It does not change client DNS
+until configured and selected in Google WiFi. After HAOS onboarding, set
 `HOME_ASSISTANT_DOCKER_URL` to the HAOS VM's reserved LAN address
 (`http://<HAOS-IP>:8123`) and set `HOME_ASSISTANT_TOKEN` in that `.env` if you
 want the assistant API and reverse proxy to connect to Home Assistant. The
@@ -149,15 +150,29 @@ bound to localhost inside the services LXC.
 A fresh HAOS VM still needs its first-run account/onboarding. These
 security-sensitive actions are not automated.
 
-Dashboard hostnames use `homelab.home.arpa` by default. Because Pi-hole DNS is
-not part of this deployment, those names need local DNS records in your router
-pointing to the services LXC's LAN address: `homelab.home.arpa`,
+Reserve the services LXC's LAN address in Google WiFi DHCP settings. AdGuard
+Home's initial setup is at `http://<services-LXC-IP>:3000`; create an admin
+account, configure an upstream resolver (for example, Cloudflare or Google
+DNS), and keep its web interface on port 3000. The first-run wizard is
+unauthenticated until you create the admin account, so complete setup promptly.
+Do not expose the setup or admin interface to the internet.
+
+To make the service names resolve on every client, add AdGuard DNS rewrites
+pointing to the services LXC's reserved IP for `homelab.home.arpa`,
 `homepage.homelab.home.arpa`, `homeassistant.homelab.home.arpa`,
 `n8n.homelab.home.arpa`, `obsidian.homelab.home.arpa`,
-`ntfy.homelab.home.arpa`, and `dozzle.homelab.home.arpa`. The installer
-cannot configure arbitrary router models. Reserve the LXC's address in DHCP
-so those records stay valid. Homepage also has an IP-address fallback at
-`https://<services-LXC-IP>`.
+`ntfy.homelab.home.arpa`, `dozzle.homelab.home.arpa`, and
+`dns.homelab.home.arpa`. In the Google Home app, set the network's custom DNS
+server to the same reserved LXC IP after testing a rewrite with
+`nslookup homepage.homelab.home.arpa <services-LXC-IP>`. If a secondary DNS
+address is required, use the AdGuard address there too; a public secondary
+resolver may bypass the local rewrites. Reconnect clients or renew their DHCP
+leases after changing the network DNS setting.
+
+The AdGuard admin interface is available at `http://<services-LXC-IP>:3000`
+or, after the DNS rewrite is active, at
+`https://dns.homelab.home.arpa`. Do not forward DNS or admin ports to the
+internet.
 
 After HAOS onboarding, add Whisper and Piper from the HAOS Apps store and add
 them as Wyoming integrations. Configure Home Assistant's HTTP integration to
@@ -180,8 +195,9 @@ pct exec <services-ct-id> -- docker cp \
   /srv/ha-data/caddy-root.crt
 ```
 
-Router DNS records and client certificate trust remain one-time manual network
-steps; the installer does not change router settings or client devices.
+AdGuard DNS rewrites and selecting its address in Google WiFi are one-time
+manual network steps; the installer cannot change Google Home settings. Caddy
+certificate trust on client devices also remains a manual step.
 
 ntfy denies anonymous access by default. After deployment, create an admin
 account inside the services LXC:

@@ -67,8 +67,21 @@ services:
     environment:
       HOMEPAGE_ALLOWED_HOSTS: "${HOMEPAGE_ALLOWED_HOSTS:-homelab.home.arpa,homepage.homelab.home.arpa}"
       HOMEPAGE_VAR_LAN_DOMAIN: "${LAN_DOMAIN:-homelab.home.arpa}"
+      HOMEPAGE_VAR_LAN_BIND_IP: "${LAN_BIND_IP:-127.0.0.1}"
     volumes:
       - ./homepage:/app/config
+    restart: unless-stopped
+
+  adguardhome:
+    image: adguard/adguardhome:v1.0.3
+    container_name: adguardhome
+    ports:
+      - "${LAN_BIND_IP:-127.0.0.1}:53:53/tcp"
+      - "${LAN_BIND_IP:-127.0.0.1}:53:53/udp"
+      - "${LAN_BIND_IP:-127.0.0.1}:3000:3000/tcp"
+    volumes:
+      - "${DATA_ROOT:-.}/adguard-work:/opt/adguardhome/work"
+      - "${DATA_ROOT:-.}/adguard-conf:/opt/adguardhome/conf"
     restart: unless-stopped
 
   ntfy:

@@ -26,6 +26,10 @@ dozzle.{$LAN_DOMAIN} {
 	reverse_proxy dozzle:8080
 }
 
+dns.{$LAN_DOMAIN} {
+	reverse_proxy adguardhome:3000
+}
+
 {$LAN_BIND_IP} {
 	reverse_proxy homepage:3000
 }
