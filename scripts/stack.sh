@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+PROJECT_DIR=/opt/ha
+cd "$PROJECT_DIR"
+
+action=${1:-update}
+
+pull_model() {
+  local model attempt
+  model=$(sed -n 's/^OLLAMA_MODEL=//p' "$PROJECT_DIR/.env" | tail -n 1)
+  model=${model:-llama3.2}
+
+  docker compose up -d ollama
+  for attempt in {1..60}; do
+    if docker compose exec -T ollama ollama list >/dev/null 2>&1; then
+      docker compose exec -T ollama ollama pull "$model"
+      return
+    fi
+    sleep 2
+  done
+  printf 'Ollama did not become ready after %s attempts.\n' "$attempt" >&2
+  return 1
+}
+
+case "$action" in
+install | update)
+  docker compose pull
+  pull_model
+  docker compose up -d --build --remove-orphans
+  ;;
+status)
+  docker compose ps
+  ;;
+uninstall)
+  docker compose down
+  ;;
+*)
+  echo "Usage: $0 {install|update|status|uninstall}" >&2
+  exit 2
+  ;;
+esac

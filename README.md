@@ -82,121 +82,115 @@ curl -X POST http://127.0.0.1:8000/chatbot \
 ```
 
 The agent endpoint uses `HOME_ASSISTANT_DOCKER_URL` (default:
-`http://host.docker.internal:8123`); Ollama is reached at `ollama:11434`.
+`http://homeassistant.local:8123`); Ollama is reached at `ollama:11434`.
 Each request is independent; conversation history is not persisted. Keep the
 API on localhost or access it remotely through a VPN/authenticated proxy.
 `mise run studio` remains available for local graph development.
 
-## Mini PC services
+## Proxmox deployment
 
-The Compose stack also includes Pi-hole, Wyoming Whisper and Piper for
-Home Assistant voice, an Obsidian web desktop, Homepage, ntfy, Dozzle, and
-Caddy as the HTTPS reverse proxy. Set up a `.env` from
-`.env.example` before starting the stack:
+The deployment installer runs on the Proxmox VE host as root, but does not
+install Docker or application packages on the hypervisor. It creates a
+Home Assistant OS VM and a Debian LXC with Docker nesting enabled. The
+remaining Compose services run in that LXC. Home Assistant voice services
+should be installed as Home Assistant OS add-ons.
 
-```sh
-cp .env.example .env
-```
-
-Replace the password placeholders. Set `LAN_BIND_IP` to the mini PC's static
-LAN address. The default is localhost, so LAN services are not reachable from
-other devices until you deliberately set the address. For an existing `.env`,
-update the domain-related values to match the proxy:
-
-```dotenv
-LAN_DOMAIN=homelab.home.arpa
-HOMEPAGE_ALLOWED_HOSTS=homelab.home.arpa,homepage.homelab.home.arpa
-NTFY_BASE_URL=https://ntfy.homelab.home.arpa
-```
-
-The default internal domain is `homelab.home.arpa`. In Pi-hole's Local DNS
-Records page, create records pointing to `LAN_BIND_IP` for the domain itself
-and each dashboard host: `homepage`, `homeassistant`, `n8n`, `obsidian`,
-`pihole`, `ntfy`, and `dozzle`, each suffixed
-with `.homelab.home.arpa`. For example, `homepage.homelab.home.arpa` resolves
-to the mini PC. If you choose a different domain, update `LAN_DOMAIN`,
-`HOMEPAGE_ALLOWED_HOSTS`, and `NTFY_BASE_URL` in `.env`, plus the Pi-hole DNS
-records.
-
-Ensure `CADDY_NETWORK_SUBNET` does not overlap your LAN or another Docker
-network. Keep `CADDY_NETWORK_IP` within that subnet but outside
-`CADDY_NETWORK_IP_RANGE`, which is reserved for dynamic container addresses.
-The defaults reserve `172.30.0.254` for Caddy and allocate other containers
-from `172.30.0.0/25`. In Home Assistant's HTTP configuration UI, enable
-`use_x_forwarded_for` and add `172.30.0.254/32` to `trusted_proxies`. If you
-change `CADDY_NETWORK_IP`, use the new address there. This Home Assistant
-version migrates HTTP settings into its stored configuration; after migration,
-changes to an `http:` block in `configuration.yaml` are ignored. Remove any
-legacy `http:` block after configuring the UI.
-
-If `.env` was copied before the network fix, update its `CADDY_NETWORK_IP` and
-add `CADDY_NETWORK_IP_RANGE` from `.env.example`. Recreate the Compose network
-once for the new allocation range to take effect:
+From a checkout on the Proxmox host:
 
 ```sh
-docker compose down
-docker compose up -d
+./install.sh install
 ```
 
-This briefly stops the stack but keeps bind-mounted service data. Do not add
-`-v` to the `down` command. Home Assistant restarts when its HTTP settings are
-applied; confirm the new settings after the restart so they are retained.
+The host must be Proxmox VE 8.4.1 or later and have a LAN-connected `vmbr*`
+bridge, active VM/LXC storage, and a Debian 12 or 13 template repository.
+The installer selects an active Proxmox storage that supports VM disks and LXC
+root filesystems, uses the first `vmbr*` bridge, allocates VM/container IDs,
+downloads the current Home Assistant OS image and Debian LXC template, installs
+Docker inside the LXC, and starts the Compose stack. Default allocations are
+2 vCPUs/4 GiB for HAOS and 4 vCPUs/6 GiB for the services LXC. Override these
+with `HA_VM_CORES`, `HA_VM_MEMORY`, `SERVICES_CT_CORES`,
+`SERVICES_CT_MEMORY`, `SERVICES_CT_DISK_GB`, `PVE_STORAGE`,
+`PVE_TEMPLATE_STORAGE`, and `PVE_BRIDGE`.
 
-Start the services with `docker compose up -d`. Homepage is at
-`https://homepage.homelab.home.arpa`; the other dashboards use their names above.
-Caddy uses its internal certificate authority, so no internet port forwarding
-or public domain is needed. After starting the stack and making an HTTPS
-request, copy
-`caddy:/data/caddy/pki/authorities/local/root.crt` to each client device and
-install it as a trusted root certificate. For example:
+Use the same checkout to apply Compose or application changes without
+reinstalling:
 
 ```sh
-docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
+./install.sh update
+./install.sh status
 ```
 
-The root certificate is ignored by Git. Trust it only on devices you control;
-keep the private CA key under `caddy-data/` private and backed up securely.
-The certificate will be untrusted until the root certificate is installed.
+The update syncs deployment files into the LXC, pulls current images, rebuilds
+the assistant API image, and applies the Compose changes. HAOS itself is updated
+through its own update interface.
 
-Pi-hole is configured as a DNS resolver only; DHCP remains with the router.
-Give the mini PC a static address or DHCP reservation, and configure the
-router's DHCP DNS setting to advertise Pi-hole. Do not configure Docker's
-daemon or the mini PC to use Pi-hole as its only resolver: Docker and the host
-then remain able to resolve names while Pi-hole is unavailable. Configure a
-router or other DNS resolver as a client fallback; this may bypass Pi-hole
-filtering and DNS failover behavior varies by client. If Pi-hole is down,
-dashboard names may not resolve unless the router also has local DNS records.
-The reverse proxy also serves Homepage at `https://<LAN_BIND_IP>` as a fallback;
-clients must still trust Caddy's root certificate. If filtering must remain
-available during an outage, run a second Pi-hole on a different device and
-advertise both.
-
-Web dashboards are no longer published on individual host ports. Caddy is
-bound to `LAN_BIND_IP` on ports 80/443; Pi-hole DNS uses port 53, and Whisper
-and Piper expose their Wyoming ports 10300 and 10200. The assistant API and
-Ollama host ports remain bound to localhost. Home Assistant retains host
-networking for device discovery and remains directly reachable on port 8123;
-use its HTTPS reverse-proxy URL for normal browsing and do not forward the
-port from the internet.
-
-Whisper and Piper are Wyoming endpoints, not standalone web apps. Add them to
-Home Assistant as Wyoming integrations at `<LAN_BIND_IP>:10300` (Whisper) and
-`<LAN_BIND_IP>:10200` (Piper).
-
-Obsidian is served as a browser-based desktop at
-`https://obsidian.homelab.home.arpa`; its config and vaults persist under the
-ignored `obsidian-data/` directory. Agent access to the vault is intentionally
-not mounted into the assistant container. When adding that integration later,
-expose only a dedicated vault and start with read-only access.
-
-ntfy is at `https://ntfy.homelab.home.arpa`. It denies anonymous access by
-default. Create an admin account after startup:
+Uninstall backs up HAOS, removes the managed VM and LXC, and preserves the
+Docker service data and HAOS backup for a later reinstall:
 
 ```sh
-docker compose exec ntfy ntfy user add --role=admin admin
+./install.sh uninstall
 ```
 
-`NTFY_BASE_URL` is the HTTPS URL clients use to reach the server.
+For unattended use, confirm the destructive guest removal explicitly with
+`./install.sh uninstall --yes`. Do not delete
+`/var/lib/ha-proxmox-stack/data` or `/var/lib/ha-proxmox-stack/backups` if you
+want to preserve application data. A later install restores the most recent
+HAOS backup. The installer does not copy or change the existing WSL deployment.
+
+The installer generates the Obsidian password and stores persistent service
+data and its `.env` at `/var/lib/ha-proxmox-stack/data` on the Proxmox host.
+The deployment does not use Pi-hole as DNS. After HAOS onboarding, set
+`HOME_ASSISTANT_DOCKER_URL` to the HAOS VM's reserved LAN address
+(`http://<HAOS-IP>:8123`) and set `HOME_ASSISTANT_TOKEN` in that `.env` if you
+want the assistant API and reverse proxy to connect to Home Assistant. The
+default `.local` hostname may not resolve from inside the LXC. The API remains
+bound to localhost inside the services LXC.
+
+A fresh HAOS VM still needs its first-run account/onboarding. These
+security-sensitive actions are not automated.
+
+Dashboard hostnames use `homelab.home.arpa` by default. Because Pi-hole DNS is
+not part of this deployment, those names need local DNS records in your router
+pointing to the services LXC's LAN address: `homelab.home.arpa`,
+`homepage.homelab.home.arpa`, `homeassistant.homelab.home.arpa`,
+`n8n.homelab.home.arpa`, `obsidian.homelab.home.arpa`,
+`ntfy.homelab.home.arpa`, and `dozzle.homelab.home.arpa`. The installer
+cannot configure arbitrary router models. Reserve the LXC's address in DHCP
+so those records stay valid. Homepage also has an IP-address fallback at
+`https://<services-LXC-IP>`.
+
+After HAOS onboarding, add Whisper and Piper from the HAOS Apps store and add
+them as Wyoming integrations. Configure Home Assistant's HTTP integration to
+trust forwarded requests from the services LXC's LAN IP and enable
+`use_x_forwarded_for`; the Home Assistant HTTPS route will otherwise reject
+requests from Caddy. Create a long-lived Home Assistant token if the assistant
+API should use the read-only agent tools.
+
+Caddy uses its internal certificate authority. Install its root certificate
+on each client device to avoid browser certificate warnings; the installer
+does not modify client trust stores. Keep the CA data in the persistent data
+directory private and backed up securely. Do not forward dashboard ports to
+the internet; use a VPN for remote access.
+
+To export the Caddy root certificate for client devices:
+
+```sh
+pct exec <services-ct-id> -- docker cp \
+  caddy:/data/caddy/pki/authorities/local/root.crt \
+  /srv/ha-data/caddy-root.crt
+```
+
+Router DNS records and client certificate trust remain one-time manual network
+steps; the installer does not change router settings or client devices.
+
+ntfy denies anonymous access by default. After deployment, create an admin
+account inside the services LXC:
+
+```sh
+pct exec <services-ct-id> -- docker exec ntfy ntfy user add --role=admin admin
+```
+
+The installer prints the services container ID and address after installation.
 
 ## Dependency updates
 
@@ -207,8 +201,9 @@ pull requests automatically. Install the [Renovate GitHub App](https://github.co
 on this repository to enable the configuration in `renovate.json`.
 
 Dozzle is at `https://dozzle.homelab.home.arpa` and reads the Docker socket to
-display logs. These interfaces are intended for a trusted LAN; do not forward
-their ports directly to the internet. Use a VPN for remote access.
+display logs. Treat it as a privileged management interface. These interfaces
+are intended for a trusted LAN; do not forward their ports directly to the
+internet. Use a VPN for remote access.
 
 ## Pre-commit checks
 

@@ -2,11 +2,29 @@
 # For configuration options and examples, please see:
 # https://gethomepage.dev/configs/info-widgets/
 
+- datetime:
+    text_size: xl
+    format:
+      timeStyle: short
+
+- openmeteo:
+    label: Felixstowe
+    latitude: 51.961281
+    longitude: 1.327380
+    timezone: Europe/London
+    units: metric
+    cache: 5
+    format:
+      maximumFractionDigits: 1
+
 - resources:
     cpu: true
     memory: true
-    disk: /
+    network: true
+    uptime: true
 
 - search:
-    provider: duckduckgo
+    provider: google
     target: _blank
+    showSearchSuggestions: true
+    focus: true

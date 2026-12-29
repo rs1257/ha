@@ -7,7 +7,7 @@
 }
 
 homeassistant.{$LAN_DOMAIN} {
-	reverse_proxy host.docker.internal:8123
+	reverse_proxy {$HOME_ASSISTANT_URL}
 }
 
 n8n.{$LAN_DOMAIN} {
@@ -16,10 +16,6 @@ n8n.{$LAN_DOMAIN} {
 
 obsidian.{$LAN_DOMAIN} {
 	reverse_proxy obsidian:3000
-}
-
-pihole.{$LAN_DOMAIN} {
-	reverse_proxy pihole:80
 }
 
 ntfy.{$LAN_DOMAIN} {

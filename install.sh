@@ -1,55 +1,550 @@
 #!/usr/bin/env bash
-set -euxo pipefail
+set -Eeuo pipefail
 
-# 0. Clean up broken Docker repo files from previous attempts
-sudo rm -f /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc /etc/apt/keyrings/docker.gpg
+ACTION=${1:-install}
+shift || true
+CONFIRM=false
+while (($#)); do
+  case "$1" in
+  --yes | -y) CONFIRM=true ;;
+  *)
+    echo "Unknown option: $1" >&2; exit 2
+    ;;
+  esac
+  shift
+done
 
-# 1. Install prerequisites
-sudo apt-get update
-sudo apt-get install -y ca-certificates curl
+PERSIST_ROOT=${PERSIST_ROOT:-/var/lib/ha-proxmox-stack}
+DATA_DIR="$PERSIST_ROOT/data"
+BACKUP_DIR="$PERSIST_ROOT/backups"
+STATE_FILE="$PERSIST_ROOT/state"
+PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+LOCK_FILE=/run/lock/ha-proxmox-stack.lock
+TEMP_PATHS=()
+LXC_MOUNT_CHANGED=false
 
-# 2. Install or update 'just' in ~/.local/bin
-mkdir -p ~/.local/bin
-curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to ~/.local/bin --force
+HA_VM_CORES=${HA_VM_CORES:-2}
+HA_VM_MEMORY=${HA_VM_MEMORY:-4096}
+SERVICES_CT_CORES=${SERVICES_CT_CORES:-4}
+SERVICES_CT_MEMORY=${SERVICES_CT_MEMORY:-6144}
+SERVICES_CT_DISK_GB=${SERVICES_CT_DISK_GB:-24}
+PVE_STORAGE=${PVE_STORAGE:-}
+PVE_TEMPLATE_STORAGE=${PVE_TEMPLATE_STORAGE:-}
+PVE_BRIDGE=${PVE_BRIDGE:-}
+HA_VM_ID=${HA_VM_ID:-}
+SERVICES_CT_ID=${SERVICES_CT_ID:-}
 
-# Add ~/.local/bin to ~/.zshrc if not already present
-if ! grep -q 'export PATH="$HOME/.local/bin:$PATH"' ~/.zshrc 2>/dev/null; then
-  echo 'export PATH="$HOME/.local/bin:$PATH"' >>~/.zshrc
+fail() {
+  echo "Error: $*" >&2
+  exit 1
+}
+
+require_commands() {
+  local command
+  for command in pveversion pvesh pvesm pveam qm pct vzdump curl python3 tar xz sha256sum ip flock dpkg; do
+    command -v "$command" >/dev/null 2>&1 || fail "Required Proxmox command not found: $command"
+  done
+}
+
+cleanup_temp_paths() {
+  local path
+  for path in "${TEMP_PATHS[@]}"; do
+    if [[ -e $path ]]; then
+      rm -rf -- "$path"
+    fi
+  done
+}
+trap cleanup_temp_paths EXIT
+
+require_proxmox() {
+  local pve_version
+  [[ $EUID -eq 0 ]] || fail "Run this command as root on the Proxmox VE host."
+  [[ -d /etc/pve ]] || fail "This is not a Proxmox VE host."
+  require_commands
+  pve_version=$(pveversion | sed -n 's#^pve-manager/\([0-9.]*\).*#\1#p')
+  [[ -n $pve_version ]] || fail "Could not determine the Proxmox VE version."
+  dpkg --compare-versions "$pve_version" ge 8.4.1 ||
+    fail "Home Assistant OS deployment requires Proxmox VE 8.4.1 or later."
+}
+
+write_state() {
+  install -d -m 0700 "$PERSIST_ROOT"
+  local tmp_file
+  tmp_file=$(mktemp "$PERSIST_ROOT/state.XXXXXX")
+  {
+    printf 'HA_VM_ID=%q\n' "$HA_VM_ID"
+    printf 'SERVICES_CT_ID=%q\n' "$SERVICES_CT_ID"
+    printf 'PVE_STORAGE=%q\n' "$PVE_STORAGE"
+    printf 'PVE_TEMPLATE_STORAGE=%q\n' "$PVE_TEMPLATE_STORAGE"
+    printf 'PVE_BRIDGE=%q\n' "$PVE_BRIDGE"
+  } >"$tmp_file"
+  chmod 0600 "$tmp_file"
+  mv -f "$tmp_file" "$STATE_FILE"
+}
+
+load_state() {
+  [[ -f $STATE_FILE ]] || fail "No installation state found at $STATE_FILE."
+  # This file is created by this root-only script.
+  # shellcheck disable=SC1090
+  source "$STATE_FILE"
+}
+
+is_vm_running() {
+  local status
+  status=$(qm status "$1" 2>/dev/null) || return 1
+  [[ $status == *"status: running"* ]]
+}
+
+is_lxc_running() {
+  local status
+  status=$(pct status "$1" 2>/dev/null) || return 1
+  [[ $status == *"status: running"* ]]
+}
+
+next_id() {
+  pvesh get /cluster/nextid | tr -cd '0-9\n' | head -n 1
+}
+
+select_storage() {
+  local kind=$1
+  local storage_json
+  storage_json=$(pvesh get /storage --output-format json)
+
+  python3 - "$kind" "$storage_json" <<'PY'
+import json
+import sys
+
+kind, raw = sys.argv[1:]
+for storage in json.loads(raw):
+    if storage.get("disable"):
+        continue
+    content = set(storage.get("content", "").split(","))
+    if kind == "vm" and {"images", "rootdir"} <= content:
+        print(storage["storage"])
+        break
+    if kind == "template" and "vztmpl" in content:
+        print(storage["storage"])
+        break
+PY
+}
+
+select_bridge() {
+  ip -o link show |
+    awk -F': ' '$2 ~ /^vmbr[0-9]+$/ { print $2; exit }'
+}
+
+latest_haos_backup() {
+  find "$BACKUP_DIR" -maxdepth 1 -type f -name 'vzdump-qemu-*.vma.zst' \
+    -printf '%T@ %p\n' 2>/dev/null |
+    sort -nr |
+    head -n 1 |
+    cut -d' ' -f2-
+}
+
+prepare_settings() {
+  PVE_STORAGE=${PVE_STORAGE:-$(select_storage vm)}
+  PVE_TEMPLATE_STORAGE=${PVE_TEMPLATE_STORAGE:-$(select_storage template)}
+  PVE_BRIDGE=${PVE_BRIDGE:-$(select_bridge)}
+
+  [[ -n $PVE_STORAGE ]] || fail "No active storage supports both VM images and LXC root filesystems. Set PVE_STORAGE explicitly."
+  [[ -n $PVE_TEMPLATE_STORAGE ]] || fail "No active Proxmox storage supports LXC templates."
+  [[ -n $PVE_BRIDGE ]] || fail "No vmbr network bridge was found. Set PVE_BRIDGE explicitly."
+}
+
+write_fresh_state() {
+  HA_VM_ID=${HA_VM_ID:-$(next_id)}
+  [[ $HA_VM_ID =~ ^[0-9]+$ ]] || fail "Could not allocate a Proxmox VM ID."
+  qm status "$HA_VM_ID" >/dev/null 2>&1 && fail "VM ID $HA_VM_ID is already in use."
+
+  write_state
+}
+
+get_debian_template() {
+  local template
+  template=$(
+    pveam available --section system |
+      awk '$2 ~ /^debian-(13|12)-standard_/ { print $2 }' |
+      sort -V |
+      tail -n 1
+  )
+  [[ -n $template ]] || fail "No Debian 12 or 13 LXC template is available from the configured Proxmox repositories."
+
+  if ! grep -Fq "$template" < <(pveam list "$PVE_TEMPLATE_STORAGE"); then
+    pveam download "$PVE_TEMPLATE_STORAGE" "$template"
+  fi
+  printf '%s\n' "$template"
+}
+
+create_haos_vm() {
+  local backup tmp_dir image_url expected_digest image_info imported_disk actual_digest
+  backup=$(latest_haos_backup)
+  if [[ -n $backup ]]; then
+    echo "Restoring Home Assistant OS from preserved backup."
+    qmrestore "$backup" "$HA_VM_ID" --storage "$PVE_STORAGE"
+    qm set "$HA_VM_ID" --onboot 1
+    qm start "$HA_VM_ID"
+    return
+  fi
+
+  tmp_dir=$(mktemp -d)
+  TEMP_PATHS+=("$tmp_dir")
+  image_info=$(
+    curl -fsSL --retry 3 \
+      https://api.github.com/repos/home-assistant/operating-system/releases/latest |
+      python3 -c '
+import json
+import sys
+
+release = json.load(sys.stdin)
+asset = next(
+    (
+        (item["browser_download_url"], item.get("digest", ""))
+        for item in release.get("assets", [])
+        if item.get("name", "").startswith("haos_ova-")
+        and item.get("name", "").endswith(".qcow2.xz")
+    ),
+    None,
+)
+if (
+    not asset
+    or not asset[0].startswith("https://github.com/home-assistant/operating-system/releases/")
+    or not asset[1].startswith("sha256:")
+):
+    raise SystemExit("Latest Home Assistant OS qcow2.xz asset was not found.")
+print(asset[0], asset[1].removeprefix("sha256:"))
+'
+  )
+  read -r image_url expected_digest <<<"$image_info"
+
+  echo "Downloading the latest Home Assistant OS image."
+  curl -fsSL --retry 3 "$image_url" -o "$tmp_dir/haos.qcow2.xz"
+  actual_digest=$(sha256sum "$tmp_dir/haos.qcow2.xz" | awk '{print $1}')
+  [[ $actual_digest == "$expected_digest" ]] ||
+    fail "The Home Assistant OS image digest does not match GitHub's published digest."
+  xz -T0 -dk "$tmp_dir/haos.qcow2.xz"
+
+  qm create "$HA_VM_ID" \
+    --name home-assistant \
+    --ostype l26 \
+    --machine q35 \
+    --bios ovmf \
+    --cpu host \
+    --cores "$HA_VM_CORES" \
+    --memory "$HA_VM_MEMORY" \
+    --net0 "virtio,bridge=$PVE_BRIDGE" \
+    --scsihw virtio-scsi-pci \
+    --serial0 socket \
+    --vga serial0 \
+    --onboot 1
+  qm set "$HA_VM_ID" --efidisk0 "$PVE_STORAGE:1,pre-enrolled-keys=0"
+  qm importdisk "$HA_VM_ID" "$tmp_dir/haos.qcow2" "$PVE_STORAGE"
+
+  imported_disk=$(qm config "$HA_VM_ID" | sed -n 's/^unused0: //p')
+  [[ -n $imported_disk ]] || fail "Could not find the imported Home Assistant OS disk."
+  qm set "$HA_VM_ID" --scsi0 "$imported_disk,discard=on,iothread=1"
+  qm set "$HA_VM_ID" --boot order=scsi0
+  qm start "$HA_VM_ID"
+  rm -rf -- "$tmp_dir"
+}
+
+create_services_lxc() {
+  local template
+  template=$(get_debian_template)
+
+  pct create "$SERVICES_CT_ID" "$PVE_TEMPLATE_STORAGE:vztmpl/$template" \
+    --hostname ha-services \
+    --ostype debian \
+    --cores "$SERVICES_CT_CORES" \
+    --memory "$SERVICES_CT_MEMORY" \
+    --swap 1024 \
+    --rootfs "$PVE_STORAGE:$SERVICES_CT_DISK_GB" \
+    --net0 "name=eth0,bridge=$PVE_BRIDGE,ip=dhcp" \
+    --unprivileged 1 \
+    --features nesting=1,keyctl=1 \
+    --onboot 1
+}
+
+configure_lxc_data_mount() {
+  local expected_config current_config
+  expected_config="mp0: $DATA_DIR,mp=/srv/ha-data,backup=0"
+  current_config=$(pct config "$SERVICES_CT_ID")
+  mkdir -p "$DATA_DIR"
+  chown 100000:100000 "$DATA_DIR"
+  chmod 0750 "$DATA_DIR"
+  if ! grep -Fqx "$expected_config" <<<"$current_config"; then
+    pct set "$SERVICES_CT_ID" --mp0 "$DATA_DIR,mp=/srv/ha-data,backup=0"
+    LXC_MOUNT_CHANGED=true
+  fi
+}
+
+install_docker_in_lxc() {
+  pct exec "$SERVICES_CT_ID" -- bash -s <<'INSTALL_DOCKER'
+set -Eeuo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y ca-certificates curl gnupg
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg |
+    gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg
+chmod a+r /etc/apt/keyrings/docker.gpg
+. /etc/os-release
+printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian %s stable\n' \
+    "$(dpkg --print-architecture)" "$VERSION_CODENAME" \
+    >/etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+systemctl enable --now docker
+docker info >/dev/null
+INSTALL_DOCKER
+}
+
+sync_project() {
+  local archive
+  archive=$(mktemp)
+  TEMP_PATHS+=("$archive")
+  tar -C "$PROJECT_ROOT" -czf "$archive" \
+    Dockerfile .dockerignore Caddyfile docker-compose.yml .env.example README.md \
+    pyproject.toml uv.lock langgraph.json homepage src scripts/stack.sh
+  pct push "$SERVICES_CT_ID" "$archive" /tmp/ha-proxmox-project.tar.gz
+  pct exec "$SERVICES_CT_ID" -- bash -s <<'SYNC_PROJECT'
+set -Eeuo pipefail
+trap 'rm -f /tmp/ha-proxmox-project.tar.gz' EXIT
+if [[ ! -e /opt/ha && -e /opt/ha.old ]]; then
+	mv /opt/ha.old /opt/ha
 fi
+rm -rf /opt/ha.new /opt/ha.old
+install -d -m 0755 /opt/ha.new
+tar -xzf /tmp/ha-proxmox-project.tar.gz -C /opt/ha.new
+ln -s /srv/ha-data/.env /opt/ha.new/.env
+docker compose \
+	--project-directory /opt/ha.new \
+	--env-file /srv/ha-data/.env \
+	-f /opt/ha.new/docker-compose.yml \
+	config -q
+if [[ -d /opt/ha ]]; then
+	mv /opt/ha /opt/ha.old
+fi
+if mv /opt/ha.new /opt/ha; then
+	rm -rf /opt/ha.old
+else
+	if [[ -d /opt/ha.old ]]; then
+		mv /opt/ha.old /opt/ha
+	fi
+	exit 1
+fi
+rm -f /tmp/ha-proxmox-project.tar.gz
+SYNC_PROJECT
+  rm -f -- "$archive"
+}
 
-# 3. Set up Docker's official repository and GPG key
-DOCKER_BASE="https://download.docker.com/linux/ubuntu"
-sudo install -m 0755 -d /etc/apt/keyrings
-sudo curl -fsSL "${DOCKER_BASE}/gpg" -o /etc/apt/keyrings/docker.asc
-sudo chmod a+r /etc/apt/keyrings/docker.asc
+services_ip() {
+  pct exec "$SERVICES_CT_ID" -- \
+    ip -4 -o addr show dev eth0 scope global |
+    awk 'NR == 1 { sub(/\/.*/, "", $4); print $4 }'
+}
 
-echo \
-  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
-  $(. /etc/os-release && echo "$VERSION_CODENAME") stable" |
-  sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+configure_env() {
+  local ip_address
+  ip_address=$(services_ip)
+  [[ -n $ip_address ]] || fail "The services LXC did not receive an IPv4 address from DHCP."
 
-# 4. Install Docker Engine & Docker Compose plugin
-sudo apt-get update
-sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  [[ ! -L $DATA_DIR/.env ]] || fail "Refusing to use a symlink for the persistent .env file."
+  if [[ ! -f $DATA_DIR/.env ]]; then
+    install -m 0600 "$PROJECT_ROOT/.env.example" "$DATA_DIR/.env"
+  fi
+  python3 - "$DATA_DIR/.env" "$ip_address" <<'PY'
+from pathlib import Path
+import secrets
+import sys
 
-# 5. Add current user to the docker group
-sudo usermod -aG docker "$USER"
+env_file = Path(sys.argv[1])
+lan_ip = sys.argv[2]
+lines = env_file.read_text().splitlines()
+values = {
+    "DATA_ROOT": "/srv/ha-data",
+    "LAN_BIND_IP": lan_ip,
+}
+for key in ("OBSIDIAN_PASSWORD",):
+    current = next(
+        (
+            line.partition("=")[2]
+            for line in lines
+            if line.startswith(f"{key}=")
+        ),
+        "",
+    )
+    if not current or current.startswith("replace-with-"):
+        values[key] = secrets.token_urlsafe(32)
 
-# 6. Pre-create volume directories and fix n8n permissions (UID/GID 1000)
-mkdir -p ./config ./ollama-data ./n8n-data
-sudo chown -R 1000:1000 ./n8n-data
+found = set()
+updated = []
+for line in lines:
+    key, separator, _ = line.partition("=")
+    if separator and key in values:
+        updated.append(f"{key}={values[key]}")
+        found.add(key)
+    else:
+        updated.append(line)
+for key, value in values.items():
+    if key not in found:
+        updated.append(f"{key}={value}")
+env_file.write_text("\n".join(updated) + "\n")
+env_file.chmod(0o600)
+PY
+  chown 100000:100000 "$DATA_DIR/.env"
 
-# 7. Install lazydocker
-curl https://raw.githubusercontent.com/jesseduffield/lazydocker/master/scripts/install_update_linux.sh | bash
+  pct exec "$SERVICES_CT_ID" -- install -d -o 1000 -g 1000 \
+    /srv/ha-data/n8n-data \
+    /srv/ha-data/obsidian-data/config \
+    /srv/ha-data/obsidian-data/vaults
+}
 
-curl -fsSL https://mise.run/zsh | sh
-mise trust
-mise install
-uv init --no-workspace
-uv add langchain langchain-openai
-mise reshim
+wait_for_lxc() {
+  local attempt
+  for attempt in {1..30}; do
+    if pct exec "$SERVICES_CT_ID" -- true >/dev/null 2>&1; then
+      return
+    fi
+    printf 'Waiting for services LXC (%s/30)...\n' "$attempt"
+    sleep 2
+  done
+  fail "Services LXC did not become ready."
+}
 
-echo 'eval "$(mise activate zsh)"' >>~/.zshrc
-# source ~/.zshrc
+install_or_update() {
+  require_proxmox
+  install -d -m 0700 "$PERSIST_ROOT" "$BACKUP_DIR"
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || fail "Another installer operation is already running."
 
-echo "Installation complete! Restart your terminal (or run 'exec zsh') to apply PATH and Docker group changes."
+  if [[ -f $STATE_FILE ]]; then
+    load_state
+  else
+    prepare_settings
+    write_fresh_state
+  fi
+
+  if ! qm status "$HA_VM_ID" >/dev/null 2>&1; then
+    create_haos_vm
+    write_state
+  fi
+  if ! is_vm_running "$HA_VM_ID"; then
+    qm start "$HA_VM_ID"
+  fi
+
+  if [[ -z $SERVICES_CT_ID ]]; then
+    SERVICES_CT_ID=$(next_id)
+    [[ $SERVICES_CT_ID =~ ^[0-9]+$ ]] || fail "Could not allocate a Proxmox container ID."
+    pct status "$SERVICES_CT_ID" >/dev/null 2>&1 &&
+      fail "Container ID $SERVICES_CT_ID is already in use."
+    write_state
+  fi
+
+  if ! pct status "$SERVICES_CT_ID" >/dev/null 2>&1; then
+    prepare_settings
+    create_services_lxc
+    write_state
+  fi
+
+  configure_lxc_data_mount
+  if [[ $LXC_MOUNT_CHANGED == true ]] && is_lxc_running "$SERVICES_CT_ID"; then
+    pct stop "$SERVICES_CT_ID" --timeout 60
+  fi
+  if ! is_lxc_running "$SERVICES_CT_ID"; then
+    pct start "$SERVICES_CT_ID"
+  fi
+
+  wait_for_lxc
+  install_docker_in_lxc
+  configure_env
+  sync_project
+  pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh install
+
+  echo "Deployment is up."
+  echo "Home Assistant VM ID: $HA_VM_ID"
+  echo "Services LXC ID: $SERVICES_CT_ID"
+  echo "Services LXC address: $(services_ip)"
+  echo "Persistent application data: $DATA_DIR"
+  echo "The existing WSL installation and its data were not copied or changed."
+}
+
+update_deployment() {
+  require_proxmox
+  load_state
+  pct status "$SERVICES_CT_ID" >/dev/null 2>&1 ||
+    fail "Services LXC $SERVICES_CT_ID is missing; run install first."
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || fail "Another installer operation is already running."
+  if ! is_lxc_running "$SERVICES_CT_ID"; then
+    pct start "$SERVICES_CT_ID"
+  fi
+  wait_for_lxc
+  configure_env
+  sync_project
+  pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh update
+}
+
+uninstall_deployment() {
+  require_proxmox
+  load_state
+
+  if [[ $CONFIRM != true ]]; then
+    if [[ ! -t 0 ]]; then
+      fail "Uninstall removes the managed VM/LXC. Re-run with --yes to confirm."
+    fi
+    read -r -p "Back up HAOS, remove the managed VM/LXC, and keep app data? [y/N] " answer
+    [[ ${answer,,} == y || ${answer,,} == yes ]] || exit 1
+  fi
+
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || fail "Another installer operation is already running."
+
+  if [[ -n $SERVICES_CT_ID ]] && is_lxc_running "$SERVICES_CT_ID"; then
+    if ! pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh uninstall; then
+      echo "Warning: Compose did not stop cleanly; removing the LXC will stop its remaining services." >&2
+    fi
+  fi
+
+  if qm status "$HA_VM_ID" >/dev/null 2>&1; then
+    echo "Creating a compressed Home Assistant OS backup before removal."
+    vzdump "$HA_VM_ID" --mode stop --compress zstd --dumpdir "$BACKUP_DIR"
+    if is_vm_running "$HA_VM_ID"; then
+      qm stop "$HA_VM_ID" --timeout 120
+    fi
+    qm destroy "$HA_VM_ID"
+  fi
+  if [[ -n $SERVICES_CT_ID ]] && pct status "$SERVICES_CT_ID" >/dev/null 2>&1; then
+    if is_lxc_running "$SERVICES_CT_ID"; then
+      pct stop "$SERVICES_CT_ID" --timeout 60
+    fi
+    pct destroy "$SERVICES_CT_ID"
+  fi
+
+  rm -f -- "$STATE_FILE"
+  echo "Managed VM and LXC removed."
+  echo "Application data remains at $DATA_DIR."
+  echo "Home Assistant backups remain at $BACKUP_DIR and will be restored by a later install."
+}
+
+status_deployment() {
+  require_proxmox
+  load_state
+  echo "Home Assistant VM $HA_VM_ID:"
+  qm status "$HA_VM_ID" 2>&1 || true
+  echo "Services LXC $SERVICES_CT_ID:"
+  pct status "$SERVICES_CT_ID" 2>&1 || true
+  if [[ -n $SERVICES_CT_ID ]] && is_lxc_running "$SERVICES_CT_ID"; then
+    pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh status
+  fi
+}
+
+case "$ACTION" in
+install) install_or_update ;;
+update) update_deployment ;;
+uninstall) uninstall_deployment ;;
+status) status_deployment ;;
+*)
+  echo "Usage: $0 {install|update|status|uninstall [--yes]}" >&2
+  exit 2
+  ;;
+esac

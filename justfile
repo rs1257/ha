@@ -4,7 +4,7 @@ default:
 
 # Internal check to start Docker daemon on WSL if not running
 _ensure-docker:
-    @docker info > /dev/null 2>&1 || (echo "Starting Docker daemon..." && sudo service docker start && sleep 2)
+    @docker info > /dev/null 2>&1 || (echo "Starting Docker daemon..." && sudo sh -c 'ulimit -Sn 1024 && service docker start' && sleep 2)
 
 # Start services
 up: _ensure-docker
