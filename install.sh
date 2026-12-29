@@ -170,7 +170,8 @@ get_debian_template() {
   [[ -n $template ]] || fail "No Debian 12 or 13 LXC template is available from the configured Proxmox repositories."
 
   if ! grep -Fq "$template" < <(pveam list "$PVE_TEMPLATE_STORAGE"); then
-    pveam download "$PVE_TEMPLATE_STORAGE" "$template"
+    pveam download "$PVE_TEMPLATE_STORAGE" "$template" >&2 ||
+      fail "Could not download the Debian LXC template: $template"
   fi
   printf '%s\n' "$template"
 }
@@ -234,7 +235,7 @@ raise SystemExit(
     --cores "$HA_VM_CORES" \
     --memory "$HA_VM_MEMORY" \
     --net0 "virtio,bridge=$PVE_BRIDGE" \
-    --scsihw virtio-scsi-pci \
+    --scsihw virtio-scsi-single \
     --serial0 socket \
     --vga serial0 \
     --onboot 1
