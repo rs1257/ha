@@ -122,7 +122,14 @@ reinstalling:
 
 The update syncs deployment files into the LXC, pulls current images, rebuilds
 the assistant API image, and applies the Compose changes. HAOS itself is updated
-through its own update interface.
+through its own update interface. The installer enables Proxmox's QEMU Guest
+Agent for the HAOS VM so Proxmox can report its IP. On an existing VM, run
+`./install.sh update`, then restart the HAOS VM once to activate the agent. Get
+its network addresses from the Proxmox host with:
+
+```sh
+qm guest cmd <HAOS-VM-ID> network-get-interfaces
+```
 
 Uninstall backs up HAOS, removes the managed VM and LXC, and preserves the
 Docker service data and HAOS backup for a later reinstall:

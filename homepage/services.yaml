@@ -21,9 +21,13 @@
         href: https://obsidian.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Notes vault
 - Network & Monitoring:
+    - Proxmox:
+        icon: mdi-server-network
+        href: https://192.168.86.148:8006
+        description: Virtualization management
     - AdGuard Home:
         icon: si-adguard
-        href: http://{{HOMEPAGE_VAR_LAN_BIND_IP}}:3001
+        href: https://dns.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Local DNS management
     - ntfy:
         icon: si-ntfy

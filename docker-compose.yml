@@ -67,7 +67,6 @@ services:
     environment:
       HOMEPAGE_ALLOWED_HOSTS: "${HOMEPAGE_ALLOWED_HOSTS:-homelab.home.arpa,homepage.homelab.home.arpa}"
       HOMEPAGE_VAR_LAN_DOMAIN: "${LAN_DOMAIN:-homelab.home.arpa}"
-      HOMEPAGE_VAR_LAN_BIND_IP: "${LAN_BIND_IP:-127.0.0.1}"
     volumes:
       - ./homepage:/app/config
     restart: unless-stopped

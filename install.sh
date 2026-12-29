@@ -129,6 +129,19 @@ is_vm_running() {
   [[ $status == *"status: running"* ]]
 }
 
+ensure_haos_guest_agent() {
+  local agent_config
+  agent_config=$(qm config "$HA_VM_ID" | sed -n 's/^agent: //p')
+  case "$agent_config" in
+  1 | enabled=1 | enabled=1,*) return 0 ;;
+  esac
+
+  qm set "$HA_VM_ID" --agent enabled=1
+  if is_vm_running "$HA_VM_ID"; then
+    echo "QEMU Guest Agent enabled; restart Home Assistant OS once to activate it."
+  fi
+}
+
 is_lxc_running() {
   local status
   status=$(pct status "$1" 2>/dev/null) || return 1
@@ -220,7 +233,6 @@ create_haos_vm() {
     echo "Restoring Home Assistant OS from preserved backup."
     qmrestore "$backup" "$HA_VM_ID" --storage "$PVE_STORAGE"
     qm set "$HA_VM_ID" --onboot 1
-    qm start "$HA_VM_ID"
     return
   fi
 
@@ -271,6 +283,7 @@ raise SystemExit(
     --cpu host \
     --cores "$HA_VM_CORES" \
     --memory "$HA_VM_MEMORY" \
+    --agent enabled=1 \
     --net0 "virtio,bridge=$PVE_BRIDGE" \
     --scsihw virtio-scsi-single \
     --serial0 socket \
@@ -283,7 +296,6 @@ raise SystemExit(
   [[ -n $imported_disk ]] || fail "Could not find the imported Home Assistant OS disk."
   qm set "$HA_VM_ID" --scsi0 "$imported_disk,discard=on,iothread=1"
   qm set "$HA_VM_ID" --boot order=scsi0
-  qm start "$HA_VM_ID"
   rm -rf -- "$tmp_dir"
 }
 
@@ -493,6 +505,7 @@ install_or_update() {
     create_haos_vm
     write_state
   fi
+  ensure_haos_guest_agent
   if ! is_vm_running "$HA_VM_ID"; then
     qm start "$HA_VM_ID"
   fi
@@ -528,6 +541,7 @@ install_or_update() {
 
   echo "Deployment is up."
   echo "Home Assistant VM ID: $HA_VM_ID"
+  echo "Query its IP with: qm guest cmd $HA_VM_ID network-get-interfaces"
   echo "Services LXC ID: $SERVICES_CT_ID"
   echo "Services LXC address: $(services_ip)"
   echo "Persistent application data: $DATA_DIR"
@@ -541,6 +555,7 @@ update_deployment() {
     fail "Services LXC $SERVICES_CT_ID is missing; run install first."
   exec 9>"$LOCK_FILE"
   flock -n 9 || fail "Another installer operation is already running."
+  ensure_haos_guest_agent
   save_services_ct_mac
   if ! is_lxc_running "$SERVICES_CT_ID"; then
     pct start "$SERVICES_CT_ID"
