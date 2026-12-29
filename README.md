@@ -105,12 +105,12 @@ The host must be Proxmox VE 8.4.1 or later and have a LAN-connected `vmbr*`
 bridge, active VM/LXC storage, and a Debian 12 or 13 template repository.
 The installer selects an active Proxmox storage that supports VM disks and LXC
 root filesystems, uses the first `vmbr*` bridge, allocates VM/container IDs,
-downloads the current Home Assistant OS image and Debian LXC template, installs
-Docker inside the LXC, and starts the Compose stack. Default allocations are
-2 vCPUs/4 GiB for HAOS and 4 vCPUs/6 GiB for the services LXC. Override these
-with `HA_VM_CORES`, `HA_VM_MEMORY`, `SERVICES_CT_CORES`,
-`SERVICES_CT_MEMORY`, `SERVICES_CT_DISK_GB`, `PVE_STORAGE`,
-`PVE_TEMPLATE_STORAGE`, and `PVE_BRIDGE`.
+downloads the newest stable Home Assistant OS QCOW2 image available and a
+Debian LXC template, installs Docker inside the LXC, and starts the Compose
+stack. Default allocations are 2 vCPUs/4 GiB for HAOS and 4 vCPUs/6 GiB for
+the services LXC. Override these with `HA_VM_CORES`, `HA_VM_MEMORY`,
+`SERVICES_CT_CORES`, `SERVICES_CT_MEMORY`, `SERVICES_CT_DISK_GB`,
+`PVE_STORAGE`, `PVE_TEMPLATE_STORAGE`, and `PVE_BRIDGE`.
 
 Use the same checkout to apply Compose or application changes without
 reinstalling:

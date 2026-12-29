@@ -176,7 +176,7 @@ get_debian_template() {
 }
 
 create_haos_vm() {
-  local backup tmp_dir image_url expected_digest image_info imported_disk actual_digest
+  local backup tmp_dir image_url expected_digest image_version image_info imported_disk actual_digest
   backup=$(latest_haos_backup)
   if [[ -n $backup ]]; then
     echo "Restoring Home Assistant OS from preserved backup."
@@ -190,33 +190,35 @@ create_haos_vm() {
   TEMP_PATHS+=("$tmp_dir")
   image_info=$(
     curl -fsSL --retry 3 \
-      https://api.github.com/repos/home-assistant/operating-system/releases/latest |
+      'https://api.github.com/repos/home-assistant/operating-system/releases?per_page=100' |
       python3 -c '
 import json
 import sys
 
-release = json.load(sys.stdin)
-asset = next(
-    (
-        (item["browser_download_url"], item.get("digest", ""))
-        for item in release.get("assets", [])
-        if item.get("name", "").startswith("haos_ova-")
-        and item.get("name", "").endswith(".qcow2.xz")
-    ),
-    None,
+for release in json.load(sys.stdin):
+    if release.get("draft") or release.get("prerelease"):
+        continue
+    for asset in release.get("assets", []):
+        url = asset.get("browser_download_url", "")
+        digest = asset.get("digest", "")
+        if (
+            asset.get("name", "").startswith("haos_ova-")
+            and asset.get("name", "").endswith(".qcow2.xz")
+            and url.startswith(
+                "https://github.com/home-assistant/operating-system/releases/download/"
+            )
+            and digest.startswith("sha256:")
+        ):
+            print(url, digest.removeprefix("sha256:"), release["tag_name"])
+            raise SystemExit(0)
+raise SystemExit(
+    "No stable Home Assistant OS QCOW2 image with a SHA-256 digest was found."
 )
-if (
-    not asset
-    or not asset[0].startswith("https://github.com/home-assistant/operating-system/releases/")
-    or not asset[1].startswith("sha256:")
-):
-    raise SystemExit("Latest Home Assistant OS qcow2.xz asset was not found.")
-print(asset[0], asset[1].removeprefix("sha256:"))
 '
   )
-  read -r image_url expected_digest <<<"$image_info"
+  read -r image_url expected_digest image_version <<<"$image_info"
 
-  echo "Downloading the latest Home Assistant OS image."
+  echo "Downloading Home Assistant OS $image_version QCOW2 image."
   curl -fsSL --retry 3 "$image_url" -o "$tmp_dir/haos.qcow2.xz"
   actual_digest=$(sha256sum "$tmp_dir/haos.qcow2.xz" | awk '{print $1}')
   [[ $actual_digest == "$expected_digest" ]] ||
