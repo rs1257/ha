@@ -366,9 +366,28 @@ import sys
 env_file = Path(sys.argv[1])
 lan_ip = sys.argv[2]
 lines = env_file.read_text().splitlines()
+homepage_allowed_hosts = next(
+    (
+        line.partition("=")[2]
+        for line in lines
+        if line.startswith("HOMEPAGE_ALLOWED_HOSTS=")
+    ),
+    "homelab.home.arpa,homepage.homelab.home.arpa",
+)
+homepage_allowed_hosts = list(
+    dict.fromkeys(
+        host.strip()
+        for host in homepage_allowed_hosts.split(",")
+        if host.strip()
+    )
+)
+if "*" not in homepage_allowed_hosts and lan_ip not in homepage_allowed_hosts:
+    homepage_allowed_hosts.append(lan_ip)
+
 values = {
     "DATA_ROOT": "/srv/ha-data",
     "LAN_BIND_IP": lan_ip,
+    "HOMEPAGE_ALLOWED_HOSTS": ",".join(homepage_allowed_hosts),
 }
 for key in ("OBSIDIAN_PASSWORD",):
     current = next(
@@ -471,7 +490,6 @@ install_or_update() {
   echo "Services LXC ID: $SERVICES_CT_ID"
   echo "Services LXC address: $(services_ip)"
   echo "Persistent application data: $DATA_DIR"
-  echo "The existing WSL installation and its data were not copied or changed."
 }
 
 update_deployment() {
