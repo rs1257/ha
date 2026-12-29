@@ -235,7 +235,9 @@ pull requests automatically. Install the [Renovate GitHub App](https://github.co
 on this repository to enable the configuration in `renovate.json`.
 
 Dozzle is at `https://dozzle.homelab.home.arpa` and reads the Docker socket to
-display logs. Treat it as a privileged management interface. These interfaces
+display logs. Its settings are persisted under `dozzle-data` in `DATA_ROOT`;
+the first stack update copies existing `/data` contents there if that directory
+is empty. Treat Dozzle as a privileged management interface. These interfaces
 are intended for a trusted LAN; do not forward their ports directly to the
 internet. Use a VPN for remote access.
 

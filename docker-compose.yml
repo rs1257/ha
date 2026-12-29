@@ -105,6 +105,7 @@ services:
       DOZZLE_NO_ANALYTICS: "true"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - "${DATA_ROOT:-.}/dozzle-data:/data"
     restart: unless-stopped
 
   caddy:

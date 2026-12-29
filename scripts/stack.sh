@@ -23,8 +23,27 @@ pull_model() {
   return 1
 }
 
+prepare_dozzle_data() {
+  local data_root data_dir existing_files
+  data_root=${DATA_ROOT:-}
+  if [[ -z $data_root ]]; then
+    data_root=$(sed -n 's/^DATA_ROOT=//p' "$PROJECT_DIR/.env" | tail -n 1)
+  fi
+  data_root=${data_root:-.}
+  data_dir="$data_root/dozzle-data"
+  install -d -m 0755 "$data_dir"
+
+  if docker inspect --type container dozzle >/dev/null 2>&1; then
+    existing_files=$(find "$data_dir" -mindepth 1 -maxdepth 1 -print -quit)
+    if [[ -z $existing_files ]]; then
+      docker cp -a dozzle:/data/. "$data_dir/"
+    fi
+  fi
+}
+
 case "$action" in
 install | update)
+  prepare_dozzle_data
   docker compose pull
   pull_model
   docker compose up -d --build --remove-orphans
