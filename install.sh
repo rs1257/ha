@@ -160,14 +160,17 @@ write_fresh_state() {
 }
 
 get_debian_template() {
-  local template
+  local architecture template
+  architecture=$(dpkg --print-architecture)
   template=$(
     pveam available --section system |
-      awk '$2 ~ /^debian-(13|12)-standard_/ { print $2 }' |
+      awk -v architecture="$architecture" \
+        '$2 ~ /^debian-(13|12)-standard_/ && $2 ~ ("_" architecture "\\.tar\\.") { print $2 }' |
       sort -V |
       tail -n 1
   )
-  [[ -n $template ]] || fail "No Debian 12 or 13 LXC template is available from the configured Proxmox repositories."
+  [[ -n $template ]] ||
+    fail "No Debian 12 or 13 LXC template for $architecture is available from the configured Proxmox repositories."
 
   if ! grep -Fq "$template" < <(pveam list "$PVE_TEMPLATE_STORAGE"); then
     pveam download "$PVE_TEMPLATE_STORAGE" "$template" >&2 ||
