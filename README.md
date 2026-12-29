@@ -131,6 +131,10 @@ its network addresses from the Proxmox host with:
 qm guest cmd <HAOS-VM-ID> network-get-interfaces
 ```
 
+On `./install.sh update`, if `HOME_ASSISTANT_DOCKER_URL` is unset or still has
+the default `homeassistant.local` value, the installer uses the guest-agent
+IPv4 address for the Home Assistant proxy. A custom URL is left unchanged.
+
 Uninstall backs up HAOS, removes the managed VM and LXC, and preserves the
 Docker service data and HAOS backup for a later reinstall:
 

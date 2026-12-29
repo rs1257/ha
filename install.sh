@@ -142,6 +142,28 @@ ensure_haos_guest_agent() {
   fi
 }
 
+haos_ipv4() {
+  local interfaces
+  interfaces=$(qm guest cmd "$HA_VM_ID" network-get-interfaces) || return 1
+  python3 -c '
+import ipaddress
+import json
+import sys
+
+for interface in json.load(sys.stdin):
+    if interface.get("name") == "lo":
+        continue
+    for address in interface.get("ip-addresses", []):
+        if address.get("ip-address-type") != "ipv4":
+            continue
+        ip = ipaddress.IPv4Address(address["ip-address"])
+        if not (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast):
+            print(ip)
+            raise SystemExit(0)
+raise SystemExit("QEMU Guest Agent reported no usable HAOS IPv4 address.")
+' <<<"$interfaces"
+}
+
 is_lxc_running() {
   local status
   status=$(pct status "$1" 2>/dev/null) || return 1
@@ -401,7 +423,7 @@ services_ip() {
 }
 
 configure_env() {
-  local ip_address
+  local ip_address home_assistant_url home_assistant_ip current_home_assistant_url
   ip_address=$(services_ip)
   [[ -n $ip_address ]] || fail "The services LXC did not receive an IPv4 address from DHCP."
 
@@ -409,13 +431,24 @@ configure_env() {
   if [[ ! -f $DATA_DIR/.env ]]; then
     install -m 0600 "$PROJECT_ROOT/.env.example" "$DATA_DIR/.env"
   fi
-  python3 - "$DATA_DIR/.env" "$ip_address" <<'PY'
+  current_home_assistant_url=$(sed -n 's/^HOME_ASSISTANT_DOCKER_URL=//p' "$DATA_DIR/.env" | tail -n 1)
+  home_assistant_url=""
+  if [[ -z $current_home_assistant_url || $current_home_assistant_url == "http://homeassistant.local:8123" ]]; then
+    if home_assistant_ip=$(haos_ipv4); then
+      home_assistant_url="http://$home_assistant_ip:8123"
+      echo "Using HAOS guest-agent IPv4 address for Home Assistant: $home_assistant_ip"
+    else
+      echo "Warning: HAOS IP is unavailable from QEMU Guest Agent; keeping the default Home Assistant URL." >&2
+    fi
+  fi
+  python3 - "$DATA_DIR/.env" "$ip_address" "$home_assistant_url" <<'PY'
 from pathlib import Path
 import secrets
 import sys
 
 env_file = Path(sys.argv[1])
 lan_ip = sys.argv[2]
+home_assistant_url = sys.argv[3]
 lines = env_file.read_text().splitlines()
 homepage_allowed_hosts = next(
     (
@@ -440,6 +473,8 @@ values = {
     "LAN_BIND_IP": lan_ip,
     "HOMEPAGE_ALLOWED_HOSTS": ",".join(homepage_allowed_hosts),
 }
+if home_assistant_url:
+    values["HOME_ASSISTANT_DOCKER_URL"] = home_assistant_url
 for key in ("OBSIDIAN_PASSWORD",):
     current = next(
         (
