@@ -169,11 +169,12 @@ the admin interface is available at `http://<services-LXC-IP>:3001`; the first
 run wizard on port 3000 is unauthenticated, so complete setup promptly. Do not
 expose the setup or admin interface to the internet.
 
-The installer saves the services LXC's MAC address in
-`/var/lib/ha-proxmox-stack/services-lxc-mac` and reuses it when recreating the
-container, so the DHCP reservation can survive a reinstall. If you manually
-destroy and recreate the LXC outside the installer, update the reservation to
-the new MAC address.
+The installer saves the HAOS VM MAC address in
+`/var/lib/ha-proxmox-stack/haos-vm-mac` and the services LXC MAC address in
+`/var/lib/ha-proxmox-stack/services-lxc-mac`. It reuses both when recreating
+their guests so DHCP reservations survive reinstalls. If you manually change
+either guest's MAC outside the installer, update the matching reservation and
+saved MAC file.
 
 To make the service names resolve on every client, add AdGuard DNS rewrites
 pointing to the services LXC's reserved IP for `homelab.home.arpa`,
@@ -237,9 +238,14 @@ on this repository to enable the configuration in `renovate.json`.
 Dozzle is at `https://dozzle.homelab.home.arpa` and reads the Docker socket to
 display logs. Its settings are persisted under `dozzle-data` in `DATA_ROOT`;
 the first stack update copies existing `/data` contents there if that directory
-is empty. Treat Dozzle as a privileged management interface. These interfaces
-are intended for a trusted LAN; do not forward their ports directly to the
-internet. Use a VPN for remote access.
+is empty. The stack creates a read-only `admin` login with a generated
+password, stores the bcrypt user record in `dozzle-data/users.yml`, and prints
+the password when first generated. It is also stored in the protected
+`DOZZLE_ADMIN_PASSWORD` entry in `/var/lib/ha-proxmox-stack/data/.env`; retrieve
+it with `grep '^DOZZLE_ADMIN_PASSWORD=' /var/lib/ha-proxmox-stack/data/.env`.
+The session lasts 30 days. Treat Dozzle as a privileged management interface.
+These interfaces are intended for a trusted LAN; do not forward their ports
+directly to the internet. Use a VPN for remote access.
 
 ## Pre-commit checks
 

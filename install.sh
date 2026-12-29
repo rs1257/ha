@@ -18,6 +18,7 @@ PERSIST_ROOT=${PERSIST_ROOT:-/var/lib/ha-proxmox-stack}
 DATA_DIR="$PERSIST_ROOT/data"
 BACKUP_DIR="$PERSIST_ROOT/backups"
 STATE_FILE="$PERSIST_ROOT/state"
+HA_VM_MAC_FILE="$PERSIST_ROOT/haos-vm-mac"
 SERVICES_CT_MAC_FILE="$PERSIST_ROOT/services-lxc-mac"
 PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 LOCK_FILE=/run/lock/ha-proxmox-stack.lock
@@ -33,6 +34,7 @@ PVE_STORAGE=${PVE_STORAGE:-}
 PVE_TEMPLATE_STORAGE=${PVE_TEMPLATE_STORAGE:-}
 PVE_BRIDGE=${PVE_BRIDGE:-}
 HA_VM_ID=${HA_VM_ID:-}
+HA_VM_MAC=${HA_VM_MAC:-}
 SERVICES_CT_ID=${SERVICES_CT_ID:-}
 SERVICES_CT_MAC=${SERVICES_CT_MAC:-}
 
@@ -90,6 +92,52 @@ load_state() {
   # This file is created by this root-only script.
   # shellcheck disable=SC1090
   source "$STATE_FILE"
+}
+
+load_haos_vm_mac() {
+  local saved_mac
+  if [[ -n $HA_VM_MAC ]]; then
+    [[ $HA_VM_MAC =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] ||
+      fail "Invalid HAOS VM MAC address."
+    HA_VM_MAC=${HA_VM_MAC,,}
+  fi
+  [[ -f $HA_VM_MAC_FILE ]] || return 0
+  saved_mac=$(<"$HA_VM_MAC_FILE")
+  [[ $saved_mac =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] ||
+    fail "Invalid HAOS VM MAC address in $HA_VM_MAC_FILE."
+  if [[ -n $HA_VM_MAC && ${HA_VM_MAC,,} != "${saved_mac,,}" ]]; then
+    fail "The configured HAOS VM MAC address conflicts with the saved address."
+  fi
+  HA_VM_MAC=${saved_mac,,}
+}
+
+save_haos_vm_mac() {
+  local saved_mac tmp_file
+  if [[ -f $HA_VM_MAC_FILE ]]; then
+    saved_mac=$(<"$HA_VM_MAC_FILE")
+    [[ ${HA_VM_MAC,,} == "${saved_mac,,}" ]] ||
+      fail "The saved HAOS VM MAC address conflicts with installation state."
+    return 0
+  fi
+
+  tmp_file=$(mktemp "$PERSIST_ROOT/haos-vm-mac.XXXXXX")
+  printf '%s\n' "$HA_VM_MAC" >"$tmp_file"
+  chmod 0600 "$tmp_file"
+  mv -f "$tmp_file" "$HA_VM_MAC_FILE"
+}
+
+capture_haos_vm_mac() {
+  local config mac
+  config=$(qm config "$HA_VM_ID")
+  mac=$(sed -n 's/^net0: [^=]*=\([^,]*\).*/\1/p' <<<"$config")
+  [[ $mac =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] ||
+    fail "Could not determine the MAC address for Home Assistant OS VM $HA_VM_ID."
+  mac=${mac,,}
+  if [[ -n $HA_VM_MAC && $HA_VM_MAC != "$mac" ]]; then
+    fail "Home Assistant OS VM $HA_VM_ID has MAC $mac, but the saved MAC is $HA_VM_MAC."
+  fi
+  HA_VM_MAC=$mac
+  save_haos_vm_mac
 }
 
 load_services_ct_mac() {
@@ -249,11 +297,12 @@ get_debian_template() {
 }
 
 create_haos_vm() {
-  local backup tmp_dir image_url expected_digest image_version image_info imported_disk actual_digest
+  local backup tmp_dir image_url expected_digest image_version image_info imported_disk actual_digest network_config
   backup=$(latest_haos_backup)
   if [[ -n $backup ]]; then
     echo "Restoring Home Assistant OS from preserved backup."
     qmrestore "$backup" "$HA_VM_ID" --storage "$PVE_STORAGE"
+    capture_haos_vm_mac
     qm set "$HA_VM_ID" --onboot 1
     return
   fi
@@ -297,6 +346,10 @@ raise SystemExit(
     fail "The Home Assistant OS image digest does not match GitHub's published digest."
   xz -T0 -dk "$tmp_dir/haos.qcow2.xz"
 
+  network_config="virtio,bridge=$PVE_BRIDGE"
+  if [[ -n $HA_VM_MAC ]]; then
+    network_config="virtio=$HA_VM_MAC,bridge=$PVE_BRIDGE"
+  fi
   qm create "$HA_VM_ID" \
     --name home-assistant \
     --ostype l26 \
@@ -306,11 +359,12 @@ raise SystemExit(
     --cores "$HA_VM_CORES" \
     --memory "$HA_VM_MEMORY" \
     --agent enabled=1 \
-    --net0 "virtio,bridge=$PVE_BRIDGE" \
+    --net0 "$network_config" \
     --scsihw virtio-scsi-single \
     --serial0 socket \
     --vga serial0 \
     --onboot 1
+  capture_haos_vm_mac
   qm set "$HA_VM_ID" --efidisk0 "$PVE_STORAGE:1,pre-enrolled-keys=0"
   qm importdisk "$HA_VM_ID" "$tmp_dir/haos.qcow2" "$PVE_STORAGE"
 
@@ -534,12 +588,14 @@ install_or_update() {
     prepare_settings
     write_fresh_state
   fi
+  load_haos_vm_mac
   load_services_ct_mac
 
   if ! qm status "$HA_VM_ID" >/dev/null 2>&1; then
     create_haos_vm
     write_state
   fi
+  capture_haos_vm_mac
   ensure_haos_guest_agent
   if ! is_vm_running "$HA_VM_ID"; then
     qm start "$HA_VM_ID"
@@ -576,6 +632,7 @@ install_or_update() {
 
   echo "Deployment is up."
   echo "Home Assistant VM ID: $HA_VM_ID"
+  echo "Home Assistant VM MAC: $HA_VM_MAC"
   echo "Query its IP with: qm guest cmd $HA_VM_ID network-get-interfaces"
   echo "Services LXC ID: $SERVICES_CT_ID"
   echo "Services LXC address: $(services_ip)"
@@ -585,11 +642,13 @@ install_or_update() {
 update_deployment() {
   require_proxmox
   load_state
+  load_haos_vm_mac
   load_services_ct_mac
   pct status "$SERVICES_CT_ID" >/dev/null 2>&1 ||
     fail "Services LXC $SERVICES_CT_ID is missing; run install first."
   exec 9>"$LOCK_FILE"
   flock -n 9 || fail "Another installer operation is already running."
+  capture_haos_vm_mac
   ensure_haos_guest_agent
   save_services_ct_mac
   if ! is_lxc_running "$SERVICES_CT_ID"; then
@@ -599,6 +658,7 @@ update_deployment() {
   configure_env
   sync_project
   pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh update
+  echo "Home Assistant VM MAC: $HA_VM_MAC"
 }
 
 uninstall_deployment() {

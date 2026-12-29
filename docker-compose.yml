@@ -103,6 +103,8 @@ services:
     container_name: dozzle
     environment:
       DOZZLE_NO_ANALYTICS: "true"
+      DOZZLE_AUTH_PROVIDER: simple
+      DOZZLE_AUTH_TTL: 720h
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - "${DATA_ROOT:-.}/dozzle-data:/data"

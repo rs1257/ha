@@ -41,10 +41,75 @@ prepare_dozzle_data() {
   fi
 }
 
+save_dozzle_password() {
+  local password env_file temp_file line found=false
+  password=$1
+  env_file=$(readlink -f "$PROJECT_DIR/.env")
+  temp_file=$(mktemp "$env_file.XXXXXX")
+
+  while IFS= read -r line || [[ -n $line ]]; do
+    case "$line" in
+    DOZZLE_ADMIN_PASSWORD=*)
+      if [[ $found == false ]]; then
+        printf 'DOZZLE_ADMIN_PASSWORD=%s\n' "$password" >>"$temp_file"
+        found=true
+      fi
+      ;;
+    *) printf '%s\n' "$line" >>"$temp_file" ;;
+    esac
+  done <"$env_file"
+  if [[ $found == false ]]; then
+    printf 'DOZZLE_ADMIN_PASSWORD=%s\n' "$password" >>"$temp_file"
+  fi
+
+  chmod 0600 "$temp_file"
+  mv -f "$temp_file" "$env_file"
+}
+
+configure_dozzle_auth() {
+  local data_root data_dir users_file password users_tmp generated
+  data_root=${DATA_ROOT:-}
+  if [[ -z $data_root ]]; then
+    data_root=$(sed -n 's/^DATA_ROOT=//p' "$PROJECT_DIR/.env" | tail -n 1)
+  fi
+  data_root=${data_root:-.}
+  data_dir="$data_root/dozzle-data"
+  users_file="$data_dir/users.yml"
+  if [[ -f $users_file ]]; then
+    printf 'Using existing Dozzle users file: %s\n' "$users_file"
+    return 0
+  fi
+
+  password=$(sed -n 's/^DOZZLE_ADMIN_PASSWORD=//p' "$PROJECT_DIR/.env" | tail -n 1)
+  if [[ -z $password ]]; then
+    password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    save_dozzle_password "$password"
+    generated=true
+  else
+    generated=false
+  fi
+
+  users_tmp=$(mktemp "$data_dir/.users.yml.XXXXXX")
+  if ! printf '%s\n' "$password" |
+    docker compose run --rm --no-deps --name "dozzle-auth-generator-$$" -i -T \
+      dozzle generate admin --name Admin --user-roles none >"$users_tmp"; then
+    rm -f -- "$users_tmp"
+    return 1
+  fi
+  chmod 0644 "$users_tmp"
+  mv -f "$users_tmp" "$users_file"
+  printf 'Generated the Dozzle admin account in %s.\n' "$users_file"
+  if [[ $generated == true ]]; then
+    printf 'Dozzle username: admin\nDozzle password: %s\n' "$password"
+    printf 'The password is saved in %s with mode 0600.\n' "$PROJECT_DIR/.env"
+  fi
+}
+
 case "$action" in
 install | update)
   prepare_dozzle_data
   docker compose pull
+  configure_dozzle_auth
   pull_model
   docker compose up -d --build --remove-orphans
   ;;
