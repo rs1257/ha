@@ -18,6 +18,7 @@ PERSIST_ROOT=${PERSIST_ROOT:-/var/lib/ha-proxmox-stack}
 DATA_DIR="$PERSIST_ROOT/data"
 BACKUP_DIR="$PERSIST_ROOT/backups"
 STATE_FILE="$PERSIST_ROOT/state"
+SERVICES_CT_MAC_FILE="$PERSIST_ROOT/services-lxc-mac"
 PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 LOCK_FILE=/run/lock/ha-proxmox-stack.lock
 TEMP_PATHS=()
@@ -33,6 +34,7 @@ PVE_TEMPLATE_STORAGE=${PVE_TEMPLATE_STORAGE:-}
 PVE_BRIDGE=${PVE_BRIDGE:-}
 HA_VM_ID=${HA_VM_ID:-}
 SERVICES_CT_ID=${SERVICES_CT_ID:-}
+SERVICES_CT_MAC=${SERVICES_CT_MAC:-}
 
 fail() {
   echo "Error: $*" >&2
@@ -74,6 +76,7 @@ write_state() {
   {
     printf 'HA_VM_ID=%q\n' "$HA_VM_ID"
     printf 'SERVICES_CT_ID=%q\n' "$SERVICES_CT_ID"
+    printf 'SERVICES_CT_MAC=%q\n' "$SERVICES_CT_MAC"
     printf 'PVE_STORAGE=%q\n' "$PVE_STORAGE"
     printf 'PVE_TEMPLATE_STORAGE=%q\n' "$PVE_TEMPLATE_STORAGE"
     printf 'PVE_BRIDGE=%q\n' "$PVE_BRIDGE"
@@ -87,6 +90,37 @@ load_state() {
   # This file is created by this root-only script.
   # shellcheck disable=SC1090
   source "$STATE_FILE"
+}
+
+load_services_ct_mac() {
+  local saved_mac
+  [[ -f $SERVICES_CT_MAC_FILE ]] || return
+  saved_mac=$(<"$SERVICES_CT_MAC_FILE")
+  [[ $saved_mac =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] ||
+    fail "Invalid services LXC MAC address in $SERVICES_CT_MAC_FILE."
+  if [[ -n $SERVICES_CT_MAC && $SERVICES_CT_MAC != "$saved_mac" ]]; then
+    fail "The saved services LXC MAC address conflicts with installation state."
+  fi
+  SERVICES_CT_MAC=$saved_mac
+}
+
+save_services_ct_mac() {
+  local config mac tmp_file
+  config=$(pct config "$SERVICES_CT_ID")
+  mac=$(sed -n 's/^net0: //p' <<<"$config" | sed -n 's/.*hwaddr=\([^,]*\).*/\1/p')
+  [[ $mac =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] ||
+    fail "Could not determine the MAC address for services LXC $SERVICES_CT_ID."
+  if [[ -n $SERVICES_CT_MAC && $SERVICES_CT_MAC != "$mac" ]]; then
+    fail "Services LXC $SERVICES_CT_ID has MAC $mac, but the saved MAC is $SERVICES_CT_MAC."
+  fi
+
+  SERVICES_CT_MAC=$mac
+  if [[ ! -f $SERVICES_CT_MAC_FILE ]]; then
+    tmp_file=$(mktemp "$PERSIST_ROOT/services-lxc-mac.XXXXXX")
+    printf '%s\n' "$SERVICES_CT_MAC" >"$tmp_file"
+    chmod 0600 "$tmp_file"
+    mv -f "$tmp_file" "$SERVICES_CT_MAC_FILE"
+  fi
 }
 
 is_vm_running() {
@@ -254,8 +288,12 @@ raise SystemExit(
 }
 
 create_services_lxc() {
-  local template
+  local template network_config
   template=$(get_debian_template)
+  network_config="name=eth0,bridge=$PVE_BRIDGE,ip=dhcp"
+  if [[ -n $SERVICES_CT_MAC ]]; then
+    network_config="name=eth0,bridge=$PVE_BRIDGE,hwaddr=$SERVICES_CT_MAC,ip=dhcp"
+  fi
 
   pct create "$SERVICES_CT_ID" "$PVE_TEMPLATE_STORAGE:vztmpl/$template" \
     --hostname ha-services \
@@ -264,10 +302,11 @@ create_services_lxc() {
     --memory "$SERVICES_CT_MEMORY" \
     --swap 1024 \
     --rootfs "$PVE_STORAGE:$SERVICES_CT_DISK_GB" \
-    --net0 "name=eth0,bridge=$PVE_BRIDGE,ip=dhcp" \
+    --net0 "$network_config" \
     --unprivileged 1 \
     --features nesting=1,keyctl=1 \
     --onboot 1
+  save_services_ct_mac
 }
 
 configure_lxc_data_mount() {
@@ -448,6 +487,7 @@ install_or_update() {
     prepare_settings
     write_fresh_state
   fi
+  load_services_ct_mac
 
   if ! qm status "$HA_VM_ID" >/dev/null 2>&1; then
     create_haos_vm
@@ -471,6 +511,7 @@ install_or_update() {
     write_state
   fi
 
+  save_services_ct_mac
   configure_lxc_data_mount
   if [[ $LXC_MOUNT_CHANGED == true ]] && is_lxc_running "$SERVICES_CT_ID"; then
     pct stop "$SERVICES_CT_ID" --timeout 60
@@ -495,10 +536,12 @@ install_or_update() {
 update_deployment() {
   require_proxmox
   load_state
+  load_services_ct_mac
   pct status "$SERVICES_CT_ID" >/dev/null 2>&1 ||
     fail "Services LXC $SERVICES_CT_ID is missing; run install first."
   exec 9>"$LOCK_FILE"
   flock -n 9 || fail "Another installer operation is already running."
+  save_services_ct_mac
   if ! is_lxc_running "$SERVICES_CT_ID"; then
     pct start "$SERVICES_CT_ID"
   fi

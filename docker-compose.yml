@@ -79,6 +79,7 @@ services:
       - "${LAN_BIND_IP:-127.0.0.1}:53:53/tcp"
       - "${LAN_BIND_IP:-127.0.0.1}:53:53/udp"
       - "${LAN_BIND_IP:-127.0.0.1}:3000:3000/tcp"
+      - "${LAN_BIND_IP:-127.0.0.1}:3001:80/tcp"
     volumes:
       - "${DATA_ROOT:-.}/adguard-work:/opt/adguardhome/work"
       - "${DATA_ROOT:-.}/adguard-conf:/opt/adguardhome/conf"

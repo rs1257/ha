@@ -23,7 +23,7 @@
 - Network & Monitoring:
     - AdGuard Home:
         icon: si-adguard
-        href: http://{{HOMEPAGE_VAR_LAN_BIND_IP}}:3000
+        href: http://{{HOMEPAGE_VAR_LAN_BIND_IP}}:3001
         description: Local DNS management
     - ntfy:
         icon: si-ntfy

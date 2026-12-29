@@ -27,7 +27,7 @@ dozzle.{$LAN_DOMAIN} {
 }
 
 dns.{$LAN_DOMAIN} {
-	reverse_proxy adguardhome:3000
+	reverse_proxy adguardhome:80
 }
 
 {$LAN_BIND_IP} {

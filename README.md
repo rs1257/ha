@@ -153,9 +153,16 @@ security-sensitive actions are not automated.
 Reserve the services LXC's LAN address in Google WiFi DHCP settings. AdGuard
 Home's initial setup is at `http://<services-LXC-IP>:3000`; create an admin
 account, configure an upstream resolver (for example, Cloudflare or Google
-DNS), and keep its web interface on port 3000. The first-run wizard is
-unauthenticated until you create the admin account, so complete setup promptly.
-Do not expose the setup or admin interface to the internet.
+DNS), and use port 80 for its web interface and port 53 for DNS. After setup,
+the admin interface is available at `http://<services-LXC-IP>:3001`; the first
+run wizard on port 3000 is unauthenticated, so complete setup promptly. Do not
+expose the setup or admin interface to the internet.
+
+The installer saves the services LXC's MAC address in
+`/var/lib/ha-proxmox-stack/services-lxc-mac` and reuses it when recreating the
+container, so the DHCP reservation can survive a reinstall. If you manually
+destroy and recreate the LXC outside the installer, update the reservation to
+the new MAC address.
 
 To make the service names resolve on every client, add AdGuard DNS rewrites
 pointing to the services LXC's reserved IP for `homelab.home.arpa`,
@@ -169,7 +176,7 @@ address is required, use the AdGuard address there too; a public secondary
 resolver may bypass the local rewrites. Reconnect clients or renew their DHCP
 leases after changing the network DNS setting.
 
-The AdGuard admin interface is available at `http://<services-LXC-IP>:3000`
+The AdGuard admin interface is available at `http://<services-LXC-IP>:3001`
 or, after the DNS rewrite is active, at
 `https://dns.homelab.home.arpa`. Do not forward DNS or admin ports to the
 internet.
