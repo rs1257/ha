@@ -94,7 +94,7 @@ load_state() {
 
 load_services_ct_mac() {
   local saved_mac
-  [[ -f $SERVICES_CT_MAC_FILE ]] || return
+  [[ -f $SERVICES_CT_MAC_FILE ]] || return 0
   saved_mac=$(<"$SERVICES_CT_MAC_FILE")
   [[ $saved_mac =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] ||
     fail "Invalid services LXC MAC address in $SERVICES_CT_MAC_FILE."
