@@ -19,12 +19,6 @@ REQUIRED = (
     "AUTHELIA_SESSION_SECRET",
     "AUTHELIA_STORAGE_ENCRYPTION_KEY",
     "AUTHELIA_OIDC_HMAC_SECRET",
-    # Digests are real PBKDF2 hashes written by stack.sh; for CI compose config
-    # only they must be non-empty placeholders.
-    "AUTHELIA_OIDC_OPENWEBUI_CLIENT_SECRET_DIGEST",
-    "AUTHELIA_OIDC_BESZEL_CLIENT_SECRET_DIGEST",
-    "AUTHELIA_OIDC_DOZZLE_CLIENT_SECRET_DIGEST",
-    "AUTHELIA_OIDC_VAULTWARDEN_CLIENT_SECRET_DIGEST",
 )
 
 # Authelia docs want long secrets in real deploys; CI/local placeholders match.

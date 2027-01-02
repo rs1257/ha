@@ -206,22 +206,23 @@ configure_authelia_oidc() {
   install -d -m 0750 "$root/authelia-data" "$secrets_dir"
   jwks="$root/authelia-data/oidc-jwks.pem"
 
-  # Symlink path used by Authelia template secret filter.
-  install -d -m 0750 "$root/authelia-data/secrets/oidc"
   if [[ ! -f $jwks ]]; then
     openssl genrsa -out "$jwks" 2048
     chmod 0600 "$jwks"
     printf 'Generated Authelia OIDC JWKS key at %s\n' "$jwks"
   fi
-  # Keep a copy under secrets path for clarity (same inode via hardlink if possible).
   ln -f "$jwks" "$secrets_dir/jwks.pem" 2>/dev/null || cp -f "$jwks" "$secrets_dir/jwks.pem"
 
-  image=$(
-    docker compose config --format json 2>/dev/null |
-      python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["authelia"]["image"])' \
-        2>/dev/null || true
-  )
-  image=${image:-authelia/authelia:4.39.28}
+  # Do not call `docker compose config` here — it needs OIDC digests that we
+  # are about to create (chicken-and-egg with ${VAR:?} / missing digests).
+  image=authelia/authelia:4.39.28
+  if [[ -f $PROJECT_DIR/docker-compose.yml ]]; then
+    image=$(
+      sed -n 's/^[[:space:]]*image:[[:space:]]*authelia\/authelia:\([^[:space:]#]*\).*/authelia\/authelia:\1/p' \
+        "$PROJECT_DIR/docker-compose.yml" | head -n1
+    )
+    image=${image:-authelia/authelia:4.39.28}
+  fi
 
   if [[ -z $(env_value AUTHELIA_OIDC_HMAC_SECRET) ]]; then
     save_env_value AUTHELIA_OIDC_HMAC_SECRET "$(openssl rand -base64 48 | tr -d '\n')"
@@ -240,6 +241,14 @@ configure_authelia_oidc() {
   docker pull "$image" >/dev/null
   for key in OPENWEBUI BESZEL DOZZLE VAULTWARDEN; do
     secret_plain=$(env_value "OIDC_${key}_CLIENT_SECRET")
+    if [[ -z $secret_plain ]]; then
+      printf 'Missing OIDC_%s_CLIENT_SECRET after generate\n' "$key" >&2
+      return 1
+    fi
+    # Skip re-hash when digest already present (stable across updates).
+    if [[ -n $(env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST") ]]; then
+      continue
+    fi
     digest=$(
       docker run --rm -e P="$secret_plain" --entrypoint /bin/sh "$image" -c \
         'authelia crypto hash generate pbkdf2 --variant sha512 --password "$P"' |
@@ -250,6 +259,13 @@ configure_authelia_oidc() {
       return 1
     fi
     save_env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST" "$digest"
+  done
+
+  for key in OPENWEBUI BESZEL DOZZLE VAULTWARDEN; do
+    if [[ -z $(env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST") ]]; then
+      printf 'OIDC digest still empty for %s\n' "$key" >&2
+      return 1
+    fi
   done
 
   ensure_authelia_oidc_groups
