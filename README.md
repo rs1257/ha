@@ -114,6 +114,11 @@ stack. Default allocations are 2 vCPUs/4 GiB for HAOS and 4 vCPUs/6 GiB RAM /
 `pct exec <CTID> -- bash /opt/ha/scripts/stack.sh recover` and
 `diagnose-tls`.
 
+Proxmox UI health for HAOS and the services LXC is filled by a host timer
+(`ha-proxmox-stack-health.timer`) that writes **Notes/Description** on the VM
+and CT (`health: OK|DEGRADED|DOWN`). Run `./install.sh health` once, or wait
+for the 2-minute timer after `install`/`update`.
+
 If Compose pulls fail with `no space left on device` inside the services LXC,
 reclaim Docker waste then grow the rootfs (defaults used to be 24 GiB):
 

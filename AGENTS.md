@@ -39,6 +39,8 @@ disabled by default.
   fail with `no space left on device` on small disks — prune Docker then
   `pct resize` rootfs. Use `scripts/stack.sh recover` / `diagnose-tls` when
   the proxy path misbehaves.
+- Proxmox VM/CT “Notes” health is written by `scripts/proxmox_health.sh` via
+  systemd timer on the host (`./install.sh health` or install/update).
 
 ## Security and configuration
 

@@ -54,7 +54,7 @@ notifier:
 definitions:
   user_attributes:
     dozzle_roles:
-      expression: '"dozzle-admins" in groups or "admins" in groups ? ["all"] : "dozzle-users" in groups ? ["download"] : []'
+      expression: '("dozzle-admins" in groups || "admins" in groups) ? ["all"] : ("dozzle-users" in groups ? ["download"] : [])'
 
 # OIDC IdP — client secret digests live as files under /data (not Compose .env),
 # because PBKDF2 digests contain $ and Compose mangles them.

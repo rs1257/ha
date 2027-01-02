@@ -518,7 +518,7 @@ sync_project() {
   tar -C "$PROJECT_ROOT" -czf "$archive" \
     Dockerfile .dockerignore Caddyfile docker-compose.yml .env.example README.md \
     homeassistant-http.md.example pyproject.toml uv.lock langgraph.json \
-    homepage authelia src scripts/stack.sh
+    homepage authelia src scripts/stack.sh scripts/proxmox_health.sh
   pct push "$SERVICES_CT_ID" "$archive" /tmp/ha-proxmox-project.tar.gz
   pct exec "$SERVICES_CT_ID" -- bash -s <<'SYNC_PROJECT'
 set -Eeuo pipefail
@@ -1107,6 +1107,7 @@ install_or_update() {
   configure_env
   sync_project
   pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh install
+  install_proxmox_health_timer
 
   echo "Deployment is up."
   echo "Home Assistant VM ID: $HA_VM_ID"
@@ -1137,6 +1138,7 @@ update_deployment() {
   configure_env
   sync_project
   pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh update
+  install_proxmox_health_timer
   echo "Home Assistant VM MAC: $HA_VM_MAC"
 }
 
@@ -1182,6 +1184,45 @@ uninstall_deployment() {
   echo "Home Assistant backups remain at $BACKUP_DIR and will be restored by a later install."
 }
 
+install_proxmox_health_timer() {
+  local unit_dir bin
+  unit_dir=/etc/systemd/system
+  bin=/usr/local/lib/ha-proxmox-stack/proxmox_health.sh
+  install -d -m 0755 /usr/local/lib/ha-proxmox-stack
+  install -m 0755 "$PROJECT_ROOT/scripts/proxmox_health.sh" "$bin"
+
+  cat >"$unit_dir/ha-proxmox-stack-health.service" <<EOF
+[Unit]
+Description=HA Proxmox stack health (HAOS VM + services LXC)
+After=pve-cluster.service
+
+[Service]
+Type=oneshot
+Environment=PERSIST_ROOT=$PERSIST_ROOT
+ExecStart=$bin
+EOF
+
+  cat >"$unit_dir/ha-proxmox-stack-health.timer" <<'EOF'
+[Unit]
+Description=Run HA Proxmox stack health every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  systemctl daemon-reload
+  systemctl enable --now ha-proxmox-stack-health.timer
+  # Immediate sample so Notes/description are not empty after install/update.
+  systemctl start ha-proxmox-stack-health.service || true
+  echo "Proxmox health timer enabled (updates VM/CT Notes every 2 minutes)."
+}
+
 status_deployment() {
   require_proxmox
   load_state
@@ -1191,6 +1232,11 @@ status_deployment() {
   pct status "$SERVICES_CT_ID" 2>&1 || true
   if [[ -n $SERVICES_CT_ID ]] && is_lxc_running "$SERVICES_CT_ID"; then
     pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh status
+  fi
+  if [[ -f $PERSIST_ROOT/health/latest.tsv ]]; then
+    echo "Proxmox health snapshot:"
+    column -t -s '|' "$PERSIST_ROOT/health/latest.tsv" 2>/dev/null ||
+      cat "$PERSIST_ROOT/health/latest.tsv"
   fi
 }
 
@@ -1358,6 +1404,13 @@ info_deployment() {
   else
     echo "Caddy root CA: missing (run update after Caddy starts)"
   fi
+  if [[ -f $PERSIST_ROOT/health/latest.tsv ]]; then
+    echo "Proxmox health snapshot:"
+    column -t -s '|' "$PERSIST_ROOT/health/latest.tsv" 2>/dev/null ||
+      cat "$PERSIST_ROOT/health/latest.tsv"
+  else
+    echo "Proxmox health: none yet (run ./install.sh health)"
+  fi
   echo
 
   echo "=== Service URLs ==="
@@ -1405,8 +1458,14 @@ update) update_deployment ;;
 uninstall) uninstall_deployment ;;
 status) status_deployment ;;
 info) info_deployment ;;
+health)
+  require_proxmox
+  load_state
+  install_proxmox_health_timer
+  bash /usr/local/lib/ha-proxmox-stack/proxmox_health.sh
+  ;;
 *)
-  echo "Usage: $0 {install|update|status|info|uninstall [--yes]}" >&2
+  echo "Usage: $0 {install|update|status|info|health|uninstall [--yes]}" >&2
   exit 2
   ;;
 esac
