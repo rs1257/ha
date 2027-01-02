@@ -230,11 +230,13 @@ reload_caddy() {
   if ! grep -q 'openwebui' "$PROJECT_DIR/Caddyfile"; then
     printf 'WARNING: %s/Caddyfile has no openwebui site — sync the git tree before update.\n' "$PROJECT_DIR" >&2
   fi
-  docker compose up -d --force-recreate --no-deps caddy authelia
-  # Give the admin API a moment after recreate.
+  docker compose up -d --force-recreate --no-deps caddy
   sleep 2
-  docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null
-  printf 'Recreated Caddy + Authelia and reloaded Caddy.\n'
+  if docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+    printf 'Recreated and reloaded Caddy.\n'
+  else
+    printf 'Caddy recreated (reload skipped/failed).\n'
+  fi
 }
 
 export_caddy_root_cert() {
