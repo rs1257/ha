@@ -1430,6 +1430,10 @@ info_deployment() {
   else
     echo "Caddy root CA: missing (run update after Caddy starts)"
   fi
+  if [[ -n $services_address ]]; then
+    echo "Caddy root CA HTTP download: http://$services_address/caddy-root.crt"
+  fi
+  echo "Without this CA trusted, Chrome shows NET::ERR_CERT_AUTHORITY_INVALID (not a down proxy)."
   if [[ -f $PERSIST_ROOT/health/latest.tsv ]]; then
     echo "Proxmox health snapshot:"
     column -t -s '|' "$PERSIST_ROOT/health/latest.tsv" 2>/dev/null ||

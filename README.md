@@ -240,15 +240,19 @@ under **Settings → System → Network** (see
 Home Assistant token if the assistant API should use the read-only agent tools.
 
 Caddy uses its internal certificate authority. `./install.sh update` exports it
-to `/var/lib/ha-proxmox-stack/data/caddy-root.crt`. Other devices show
-certificate warnings, `ERR_SSL_PROTOCOL_ERROR`, or Home Assistant
-**Unable to connect** (websocket blocked) until they trust that CA. Always open
-services by hostname (`https://homeassistant.homelab.home.arpa`), not by raw IP.
-The installer does not modify client trust stores. Keep the CA private and
-backed up. Do not forward dashboard ports to the internet; use a VPN for remote
-access.
+to `/var/lib/ha-proxmox-stack/data/caddy-root.crt`. Until each client trusts
+that CA, browsers fail HTTPS — Chrome typically shows
+**`NET::ERR_CERT_AUTHORITY_INVALID`** (sometimes described loosely as a
+“connection reset”). Always open services by hostname
+(`https://homeassistant.homelab.home.arpa`), not by raw IP. The installer does
+not modify client trust stores. Keep the CA private and backed up. Do not
+forward dashboard ports to the internet; use a VPN for remote access.
 
-Copy the CA off the Proxmox host (path also shown by `./install.sh info`):
+**Easiest download (HTTP, no cert needed):** after Caddy is up, open
+`http://<services-LXC-IP>/caddy-root.crt` on the device (IP from
+`./install.sh info`).
+
+Or copy off the Proxmox host:
 
 ```sh
 # from a machine that can reach the Proxmox host datastore, or:
@@ -256,10 +260,11 @@ pct exec <services-ct-id> -- cat /srv/ha-data/caddy-root.crt
 ```
 
 Install `caddy-root.crt` as a **trusted root CA** on each phone/PC (not merely
-a server cert): Android “CA certificate”; iOS profile then enable Full Trust;
-Windows Trusted Root Certification Authorities; macOS Keychain System → Always
-Trust. Then fully restart the browser or Companion app (clear site data if the
-HA UI still spins on Unable to connect).
+a server cert): Android “CA certificate” (Chrome on Android 7+ may still ignore
+user CAs — use Firefox); iOS profile then enable **Full Trust**; Windows
+Trusted Root Certification Authorities; macOS Keychain System → Always Trust.
+Then fully restart the browser or Companion app (clear site data if the HA UI
+still spins on Unable to connect).
 AdGuard DNS rewrites and selecting its address in Google WiFi are one-time
 manual network steps; the installer cannot change Google Home settings. Caddy
 certificate trust on client devices also remains a manual step.

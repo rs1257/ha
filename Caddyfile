@@ -12,6 +12,22 @@
 	header Strict-Transport-Security "max-age=0"
 }
 
+# Plain HTTP CA download (no TLS) so clients can install trust before HTTPS works.
+# Open http://<LAN_BIND_IP>/caddy-root.crt — Chrome error is CERT_AUTHORITY_INVALID without this.
+http://{$LAN_BIND_IP} {
+	@cert path /caddy-root.crt
+	handle @cert {
+		root * /data/caddy/pki/authorities/local
+		rewrite * /root.crt
+		header Content-Type application/x-x509-ca-cert
+		header Content-Disposition "attachment; filename=\"caddy-root.crt\""
+		file_server
+	}
+	handle {
+		redir https://homepage.{$LAN_DOMAIN}{uri} permanent
+	}
+}
+
 # Authelia portal only — no forward_auth gate (it caused connection resets).
 auth.{$LAN_DOMAIN} {
 	import tls_site
