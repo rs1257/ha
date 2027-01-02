@@ -30,9 +30,10 @@ disabled by default.
 - HA HTTP reverse-proxy trust is UI / `.storage/http` only (HA ≥2026.8). Never
   add YAML `http:` for trusted proxies; the installer updates the store via
   guest agent. Caddy terminates TLS with a local CA (clients must trust it).
-- Prefer hostnames under `LAN_DOMAIN` for HTTPS, not raw IPs. AdGuard rewrites
-  and Google WiFi DNS stay manual; so do first-run HA onboarding and client
-  trust stores.
+- Prefer hostnames under `LAN_DOMAIN` for HTTPS, not raw IPs. Prefer one AdGuard
+  wildcard rewrite (`*.${LAN_DOMAIN}` → services LXC IP) over per-host entries.
+  AdGuard rewrites and Google WiFi DNS stay manual; so do first-run HA
+  onboarding and client trust stores.
 - Full backup = HAOS `vzdump` + archive of `/var/lib/ha-proxmox-stack` off-host.
 
 ## Security and configuration
@@ -62,10 +63,20 @@ disabled by default.
 ## Development
 
 - Use `mise` and `uv` for project tools and Python dependencies.
-- Run `mise run hooks` for Ruff, tests, secret scanning, container and shell
-  checks, and other configured validations.
+- Pre-commit runs through **prek** (not the `pre-commit` CLI). Config is
+  `.pre-commit-config.yaml`; install hooks with `mise run hooks-install`.
+- Before finishing implementation work, run `mise run hooks` (`prek run
+  --all-files`) and fix every failure. Do not leave Ruff, Mypy, tests,
+  ShellCheck, shfmt, Hadolint, Compose, uv lock, Codespell, Bandit, or
+  Gitleaks red. CI runs the same command.
+- Local `.env` must satisfy Compose required vars so the `docker-compose-config`
+  hook passes (`OBSIDIAN_PASSWORD`, `OPEN_WEBUI_SECRET_KEY`, Authelia secrets,
+  and other `${VAR:?...}` keys). Copy from `.env.example` and replace
+  placeholders; never commit `.env`.
 - Run tests with `env LANGSMITH_TRACING=false uv run python -m unittest discover -s tests -v`.
-- Keep `uv.lock` synchronized when changing `pyproject.toml`.
+- Keep `uv.lock` synchronized when changing `pyproject.toml` (`uv lock`).
 - `mise run studio` is for local graph development; Docker runs the FastAPI
   service.
 - Update the README when changing setup, API, or operational behavior.
+- Commit messages must be Conventional Commits (`feat`, `fix`, `docs`, …);
+  the commit-msg hook enforces this via `scripts/check_commit_message.py`.

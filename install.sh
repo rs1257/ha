@@ -518,7 +518,7 @@ sync_project() {
   tar -C "$PROJECT_ROOT" -czf "$archive" \
     Dockerfile .dockerignore Caddyfile docker-compose.yml .env.example README.md \
     homeassistant-http.md.example pyproject.toml uv.lock langgraph.json \
-    homepage src scripts/stack.sh
+    homepage authelia src scripts/stack.sh
   pct push "$SERVICES_CT_ID" "$archive" /tmp/ha-proxmox-project.tar.gz
   pct exec "$SERVICES_CT_ID" -- bash -s <<'SYNC_PROJECT'
 set -Eeuo pipefail
@@ -624,7 +624,15 @@ values = {
 }
 if home_assistant_url:
     values["HOME_ASSISTANT_DOCKER_URL"] = home_assistant_url
-for key in ("OBSIDIAN_PASSWORD",):
+for key in (
+    "OBSIDIAN_PASSWORD",
+    "OPEN_WEBUI_SECRET_KEY",
+    "VAULTWARDEN_ADMIN_TOKEN",
+    "AUTHELIA_JWT_SECRET",
+    "AUTHELIA_SESSION_SECRET",
+    "AUTHELIA_STORAGE_ENCRYPTION_KEY",
+    "AUTHELIA_PASSWORD",
+):
     current = next(
         (
             line.partition("=")[2]
@@ -634,7 +642,15 @@ for key in ("OBSIDIAN_PASSWORD",):
         "",
     )
     if not current or current.startswith("replace-with-"):
-        values[key] = secrets.token_urlsafe(32)
+        # Authelia storage/session secrets must be >= 64 chars.
+        if key in (
+            "AUTHELIA_JWT_SECRET",
+            "AUTHELIA_SESSION_SECRET",
+            "AUTHELIA_STORAGE_ENCRYPTION_KEY",
+        ):
+            values[key] = secrets.token_urlsafe(48)
+        else:
+            values[key] = secrets.token_urlsafe(32)
 
 found = set()
 updated = []
@@ -692,7 +708,42 @@ PY
   pct exec "$SERVICES_CT_ID" -- install -d -o 1000 -g 1000 \
     /srv/ha-data/n8n-data \
     /srv/ha-data/obsidian-data/config \
-    /srv/ha-data/obsidian-data/vaults
+    /srv/ha-data/obsidian-data/vaults \
+    /srv/ha-data/beszel-data \
+    /srv/ha-data/beszel-socket \
+    /srv/ha-data/beszel-agent-data \
+    /srv/ha-data/open-webui-data \
+    /srv/ha-data/uptime-kuma-data \
+    /srv/ha-data/vaultwarden-data \
+    /srv/ha-data/authelia-data \
+    /srv/ha-data/tailscale-data \
+    /srv/ha-data/diun-data
+}
+
+configure_lxc_tun() {
+  local conf_file marker
+  conf_file="/etc/pve/lxc/${SERVICES_CT_ID}.conf"
+  [[ -f $conf_file ]] || fail "Missing LXC config $conf_file"
+  marker="# ha-proxmox-stack tailscale tun"
+  if grep -Fq "$marker" "$conf_file"; then
+    return 0
+  fi
+  {
+    printf '\n%s\n' "$marker"
+    printf 'lxc.cgroup2.devices.allow: c 10:200 rwm\n'
+    printf 'lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file\n'
+  } >>"$conf_file"
+  if is_lxc_running "$SERVICES_CT_ID"; then
+    echo "Enabled /dev/net/tun for Tailscale; restarting services LXC $SERVICES_CT_ID."
+    pct reboot "$SERVICES_CT_ID" || {
+      pct stop "$SERVICES_CT_ID" --timeout 60 || true
+      pct start "$SERVICES_CT_ID"
+    }
+    # Give DHCP/network a moment after reboot.
+    sleep 5
+  else
+    echo "Enabled /dev/net/tun for Tailscale on services LXC $SERVICES_CT_ID."
+  fi
 }
 
 # Run a command inside HAOS via QEMU Guest Agent. Prints stdout. Returns guest exit code.
@@ -1023,6 +1074,7 @@ install_or_update() {
 
   save_services_ct_mac
   configure_lxc_data_mount
+  configure_lxc_tun
   if [[ $LXC_MOUNT_CHANGED == true ]] && is_lxc_running "$SERVICES_CT_ID"; then
     pct stop "$SERVICES_CT_ID" --timeout 60
   fi
@@ -1057,6 +1109,7 @@ update_deployment() {
   capture_haos_vm_mac
   ensure_haos_guest_agent
   save_services_ct_mac
+  configure_lxc_tun
   if ! is_lxc_running "$SERVICES_CT_ID"; then
     pct start "$SERVICES_CT_ID"
   fi
@@ -1258,6 +1311,20 @@ info_deployment() {
     print_secret_status TELEGRAM_CHAT_ID
     print_secret_status OBSIDIAN_PASSWORD
     print_secret_status DOZZLE_ADMIN_PASSWORD
+    print_secret_status OPEN_WEBUI_SECRET_KEY
+    print_secret_status VAULTWARDEN_ADMIN_TOKEN
+    print_secret_status BESZEL_AGENT_TOKEN
+    print_secret_status BESZEL_AGENT_KEY
+    print_secret_status AUTHELIA_JWT_SECRET
+    print_secret_status AUTHELIA_SESSION_SECRET
+    print_secret_status AUTHELIA_STORAGE_ENCRYPTION_KEY
+    print_secret_status AUTHELIA_PASSWORD
+    print_secret_status TAILSCALE_AUTHKEY
+    print_secret_status DIUN_NTFY_TOKEN
+    echo "VAULTWARDEN_SIGNUPS_ALLOWED: $(env_file_value VAULTWARDEN_SIGNUPS_ALLOWED)"
+    echo "TAILSCALE_HOSTNAME: $(env_file_value TAILSCALE_HOSTNAME)"
+    echo "TAILSCALE_EXTRA_ARGS: $(env_file_value TAILSCALE_EXTRA_ARGS)"
+    echo "DIUN_NTFY_TOPIC: $(env_file_value DIUN_NTFY_TOPIC)"
   else
     echo "No .env at $DATA_DIR/.env"
   fi
@@ -1275,13 +1342,20 @@ info_deployment() {
 
   echo "=== Service URLs ==="
   echo "Homepage: https://$lan_domain/  https://homepage.$lan_domain/"
+  echo "Authelia: https://auth.$lan_domain/"
   echo "Home Assistant: https://homeassistant.$lan_domain/"
   echo "n8n: https://n8n.$lan_domain/"
   echo "Obsidian: https://obsidian.$lan_domain/"
+  echo "Open WebUI: https://openwebui.$lan_domain/"
+  echo "Vaultwarden: https://vaultwarden.$lan_domain/"
   echo "ntfy: https://ntfy.$lan_domain/"
   echo "Dozzle: https://dozzle.$lan_domain/"
+  echo "Beszel: https://beszel.$lan_domain/"
+  echo "Uptime Kuma: https://uptime.$lan_domain/"
   echo "AdGuard DNS UI: https://dns.$lan_domain/"
+  echo "Tailscale: set TAILSCALE_AUTHKEY then re-run update (node $(env_file_value TAILSCALE_HOSTNAME))"
   if [[ -n $services_address ]]; then
+    echo "AdGuard wildcard rewrite: *.$lan_domain -> $services_address"
     echo "Assistant API (LXC localhost only): http://127.0.0.1:8000/docs"
     echo "Ollama (LXC localhost only): http://127.0.0.1:11434/"
   fi

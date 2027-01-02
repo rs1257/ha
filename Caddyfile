@@ -7,9 +7,23 @@
 	}
 }
 
+(authelia_gate) {
+	forward_auth authelia:9091 {
+		uri /api/authz/forward-auth
+		copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+	}
+}
+
+auth.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
+	reverse_proxy authelia:9091
+}
+
 {$LAN_DOMAIN}, homepage.{$LAN_DOMAIN} {
 	tls internal
 	header -Alt-Svc
+	import authelia_gate
 	reverse_proxy homepage:3000
 }
 
@@ -31,12 +45,14 @@ homeassistant.{$LAN_DOMAIN} {
 n8n.{$LAN_DOMAIN} {
 	tls internal
 	header -Alt-Svc
+	import authelia_gate
 	reverse_proxy n8n:5678
 }
 
 obsidian.{$LAN_DOMAIN} {
 	tls internal
 	header -Alt-Svc
+	import authelia_gate
 	reverse_proxy obsidian:3000
 }
 
@@ -49,15 +65,45 @@ ntfy.{$LAN_DOMAIN} {
 dozzle.{$LAN_DOMAIN} {
 	tls internal
 	header -Alt-Svc
+	import authelia_gate
 	reverse_proxy dozzle:8080
 }
 
 dns.{$LAN_DOMAIN} {
 	tls internal
 	header -Alt-Svc
+	import authelia_gate
 	reverse_proxy adguardhome:80
 }
 
+beszel.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
+	import authelia_gate
+	reverse_proxy beszel:8090
+}
+
+openwebui.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
+	import authelia_gate
+	reverse_proxy open-webui:8080
+}
+
+uptime.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
+	import authelia_gate
+	reverse_proxy uptime-kuma:3001
+}
+
+vaultwarden.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
+	reverse_proxy vaultwarden:80
+}
+
 {$LAN_BIND_IP} {
+	import authelia_gate
 	reverse_proxy homepage:3000
 }

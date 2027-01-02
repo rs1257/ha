@@ -110,6 +110,122 @@ services:
       - "${DATA_ROOT:-.}/dozzle-data:/data"
     restart: unless-stopped
 
+  beszel:
+    image: henrygd/beszel:0.22.0
+    container_name: beszel
+    environment:
+      APP_URL: "https://beszel.${LAN_DOMAIN:-homelab.home.arpa}"
+    volumes:
+      - "${DATA_ROOT:-.}/beszel-data:/beszel_data"
+      - "${DATA_ROOT:-.}/beszel-socket:/beszel_socket"
+    restart: unless-stopped
+
+  beszel-agent:
+    image: henrygd/beszel-agent:0.22.0
+    container_name: beszel-agent
+    depends_on:
+      - beszel
+    environment:
+      LISTEN: /beszel_socket/beszel.sock
+      HUB_URL: http://beszel:8090
+      TOKEN: "${BESZEL_AGENT_TOKEN:-}"
+      KEY: "${BESZEL_AGENT_KEY:-}"
+    volumes:
+      - "${DATA_ROOT:-.}/beszel-agent-data:/var/lib/beszel-agent"
+      - "${DATA_ROOT:-.}/beszel-socket:/beszel_socket"
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.14.3-slim
+    container_name: open-webui
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_BASE_URL: http://ollama:11434
+      WEBUI_SECRET_KEY: "${OPEN_WEBUI_SECRET_KEY:?Set OPEN_WEBUI_SECRET_KEY in .env}"
+      WEBUI_URL: "https://openwebui.${LAN_DOMAIN:-homelab.home.arpa}"
+      ENV: prod
+    volumes:
+      - "${DATA_ROOT:-.}/open-webui-data:/app/backend/data"
+    restart: unless-stopped
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:2.5.14
+    container_name: uptime-kuma
+    volumes:
+      - "${DATA_ROOT:-.}/uptime-kuma-data:/app/data"
+    restart: unless-stopped
+
+  vaultwarden:
+    image: vaultwarden/server:1.38.0-alpine
+    container_name: vaultwarden
+    environment:
+      DOMAIN: "https://vaultwarden.${LAN_DOMAIN:-homelab.home.arpa}"
+      SIGNUPS_ALLOWED: "${VAULTWARDEN_SIGNUPS_ALLOWED:-true}"
+      ADMIN_TOKEN: "${VAULTWARDEN_ADMIN_TOKEN:-}"
+    volumes:
+      - "${DATA_ROOT:-.}/vaultwarden-data:/data"
+    restart: unless-stopped
+
+  authelia:
+    image: authelia/authelia:4.39.28
+    container_name: authelia
+    environment:
+      TZ: Europe/London
+      LAN_DOMAIN: "${LAN_DOMAIN:-homelab.home.arpa}"
+      X_AUTHELIA_CONFIG_FILTERS: template
+      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET: "${AUTHELIA_JWT_SECRET:?Set AUTHELIA_JWT_SECRET in .env}"
+      AUTHELIA_SESSION_SECRET: "${AUTHELIA_SESSION_SECRET:?Set AUTHELIA_SESSION_SECRET in .env}"
+      AUTHELIA_STORAGE_ENCRYPTION_KEY: "${AUTHELIA_STORAGE_ENCRYPTION_KEY:?Set AUTHELIA_STORAGE_ENCRYPTION_KEY in .env}"
+    volumes:
+      - ./authelia/configuration.yml:/config/configuration.yml:ro
+      - "${DATA_ROOT:-.}/authelia-data/users_database.yml:/config/users_database.yml:ro"
+      - "${DATA_ROOT:-.}/authelia-data:/data"
+    restart: unless-stopped
+
+  tailscale:
+    image: tailscale/tailscale:v1.106.7
+    container_name: tailscale
+    profiles: ["tailscale"]
+    hostname: "${TAILSCALE_HOSTNAME:-ha-services}"
+    environment:
+      TS_AUTHKEY: "${TAILSCALE_AUTHKEY:-}"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TS_ACCEPT_DNS: "false"
+      TS_EXTRA_ARGS: "${TAILSCALE_EXTRA_ARGS:---accept-routes=false}"
+      TS_AUTH_ONCE: "true"
+    volumes:
+      - "${DATA_ROOT:-.}/tailscale-data:/var/lib/tailscale"
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    restart: unless-stopped
+
+  diun:
+    image: crazymax/diun:4.34.0
+    container_name: diun
+    command: serve
+    depends_on:
+      - ntfy
+    environment:
+      TZ: Europe/London
+      DIUN_WATCH_SCHEDULE: "0 */6 * * *"
+      DIUN_WATCH_WORKERS: "10"
+      DIUN_PROVIDERS_DOCKER: "true"
+      DIUN_PROVIDERS_DOCKER_WATCHBYDEFAULT: "true"
+      DIUN_NOTIF_NTFY_ENDPOINT: http://ntfy
+      DIUN_NOTIF_NTFY_TOPIC: "${DIUN_NTFY_TOPIC:-diun}"
+      DIUN_NOTIF_NTFY_TOKEN: "${DIUN_NTFY_TOKEN:-}"
+      DIUN_NOTIF_NTFY_PRIORITY: default
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - "${DATA_ROOT:-.}/diun-data:/data"
+    restart: unless-stopped
+
   caddy:
     image: caddy:2.11.9-alpine
     container_name: caddy

@@ -1,0 +1,56 @@
+---
+theme: auto
+server:
+  address: tcp://:9091/
+  endpoints:
+    authz:
+      forward-auth:
+        implementation: ForwardAuth
+
+log:
+  level: info
+
+totp:
+  disable: true
+
+identity_validation:
+  reset_password:
+    jwt_secret: '{{ env "AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET" }}'
+
+authentication_backend:
+  refresh_interval: 5m
+  file:
+    path: /config/users_database.yml
+
+access_control:
+  default_policy: one_factor
+  rules:
+    - domain: 'auth.{{ env "LAN_DOMAIN" }}'
+      policy: bypass
+
+session:
+  secret: '{{ env "AUTHELIA_SESSION_SECRET" }}'
+  cookies:
+    - name: authelia_session
+      domain: '{{ env "LAN_DOMAIN" }}'
+      authelia_url: 'https://auth.{{ env "LAN_DOMAIN" }}'
+      default_redirection_url: 'https://homepage.{{ env "LAN_DOMAIN" }}'
+      same_site: lax
+      expiration: 12h
+      inactivity: 1h
+      remember_me: 1M
+
+regulation:
+  max_retries: 5
+  find_time: 2m
+  ban_time: 5m
+
+storage:
+  encryption_key: '{{ env "AUTHELIA_STORAGE_ENCRYPTION_KEY" }}'
+  local:
+    path: /data/db.sqlite3
+
+notifier:
+  disable_startup_check: true
+  filesystem:
+    filename: /data/notification.txt

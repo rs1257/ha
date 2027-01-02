@@ -20,11 +20,23 @@
         icon: si-obsidian
         href: https://obsidian.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Notes vault
+    - Open WebUI:
+        icon: si-ollama
+        href: https://openwebui.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Local LLM chat
+    - Vaultwarden:
+        icon: si-bitwarden
+        href: https://vaultwarden.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Password manager
 - Network & Monitoring:
     - Proxmox:
         icon: mdi-server-network
         href: https://192.168.86.148:8006
         description: Virtualization management
+    - Authelia:
+        icon: mdi-shield-account
+        href: https://auth.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: SSO login portal
     - AdGuard Home:
         icon: si-adguard
         href: https://dns.{{HOMEPAGE_VAR_LAN_DOMAIN}}
@@ -37,3 +49,15 @@
         icon: mdi-text-box-search-outline
         href: https://dozzle.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Container logs
+    - Beszel:
+        icon: mdi-chart-areaspline
+        href: https://beszel.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Host and container metrics
+    - Uptime Kuma:
+        icon: si-uptimekuma
+        href: https://uptime.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Service uptime monitoring
+    - Tailscale:
+        icon: si-tailscale
+        href: https://login.tailscale.com/admin/machines
+        description: Mesh VPN admin

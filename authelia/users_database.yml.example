@@ -1,0 +1,10 @@
+---
+# Generated on first stack update when missing. Do not commit real hashes.
+users:
+  admin:
+    disabled: false
+    displayname: Admin
+    password: replace-with-argon2-hash
+    email: admin@localhost
+    groups:
+      - admins

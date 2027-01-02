@@ -192,17 +192,15 @@ their guests so DHCP reservations survive reinstalls. If you manually change
 either guest's MAC outside the installer, update the matching reservation and
 saved MAC file.
 
-To make the service names resolve on every client, add AdGuard DNS rewrites
-pointing to the services LXC's reserved IP for `homelab.home.arpa`,
-`homepage.homelab.home.arpa`, `homeassistant.homelab.home.arpa`,
-`n8n.homelab.home.arpa`, `obsidian.homelab.home.arpa`,
-`ntfy.homelab.home.arpa`, `dozzle.homelab.home.arpa`, and
-`dns.homelab.home.arpa`. In the Google Home app, set the network's custom DNS
-server to the same reserved LXC IP after testing a rewrite with
-`nslookup homepage.homelab.home.arpa <services-LXC-IP>`. If a secondary DNS
-address is required, use the AdGuard address there too; a public secondary
-resolver may bypass the local rewrites. Reconnect clients or renew their DHCP
-leases after changing the network DNS setting.
+To make service names resolve on every client, add an AdGuard DNS rewrite for
+`*.homelab.home.arpa` (and optionally the apex `homelab.home.arpa`) pointing at
+the services LXC's reserved IP. A wildcard covers Homepage, Authelia, Caddy
+vhosts, and future hostnames without per-service rewrite entries. In the Google
+Home app, set the network's custom DNS server to the same reserved LXC IP after
+testing with `nslookup homepage.homelab.home.arpa <services-LXC-IP>`. If a
+secondary DNS address is required, use the AdGuard address there too; a public
+secondary resolver may bypass the local rewrites. Reconnect clients or renew
+their DHCP leases after changing the network DNS setting.
 
 The AdGuard admin interface is available at `http://<services-LXC-IP>:3001`
 or, after the DNS rewrite is active, at
@@ -270,6 +268,48 @@ it with `grep '^DOZZLE_ADMIN_PASSWORD=' /var/lib/ha-proxmox-stack/data/.env`.
 The session lasts 30 days. Treat Dozzle as a privileged management interface.
 These interfaces are intended for a trusted LAN; do not forward their ports
 directly to the internet. Use a VPN for remote access.
+
+Open WebUI is at `https://openwebui.homelab.home.arpa` and talks to the Compose
+Ollama service. The installer generates `OPEN_WEBUI_SECRET_KEY` so sessions
+survive container recreation. Create the first admin account on first visit.
+
+Beszel hub is at `https://beszel.homelab.home.arpa`. Create the hub admin user,
+add a local system, set **Host / IP** to `/beszel_socket/beszel.sock`, then put
+the shown token and public key into `BESZEL_AGENT_TOKEN` and `BESZEL_AGENT_KEY`
+in the persistent `.env` and re-run `./install.sh update` so the agent can
+register.
+
+Uptime Kuma is at `https://uptime.homelab.home.arpa`. Create its admin account
+on first visit and add monitors for the LAN HTTPS hostnames. Prefer ntfy for
+alert delivery.
+
+Vaultwarden is at `https://vaultwarden.homelab.home.arpa`. The installer
+generates `VAULTWARDEN_ADMIN_TOKEN` for `/admin`. Signups stay enabled until
+you create your account; then set `VAULTWARDEN_SIGNUPS_ALLOWED=false` in `.env`
+and run `./install.sh update`.
+
+Authelia is the SSO gate at `https://auth.homelab.home.arpa`. Caddy
+`forward_auth` protects Homepage, n8n, Obsidian, Dozzle, AdGuard UI, Beszel,
+Open WebUI, and Uptime Kuma. Home Assistant, Vaultwarden, and ntfy stay
+ungated so companion apps and API clients keep working. Forward-auth is a
+**gate in front of** apps: you sign in once at Authelia, then many apps still
+show their own login unless you also configure that app for OIDC/trusted
+headers. The installer generates Authelia secrets and an `admin` password
+(`AUTHELIA_PASSWORD` in the persistent `.env`).
+
+Tailscale runs in the services LXC. Create a reusable auth key in the
+Tailscale admin console, set `TAILSCALE_AUTHKEY` in the persistent `.env`, and
+re-run `./install.sh update`. The installer enables `/dev/net/tun` on the LXC.
+For full LAN access from the tailnet (HAOS, Proxmox, reserved service IP), set
+`TAILSCALE_EXTRA_ARGS=--advertise-routes=<your-lan-cidr> --accept-routes=false`,
+approve the subnet routes in the Tailscale admin UI, and enable IP forwarding
+if prompted. CrowdSec is intentionally not included: with LAN-only Caddy plus
+Tailscale there is little public attack surface for it to defend.
+
+Diun watches Compose images every six hours and publishes to ntfy topic `diun`.
+The first stack update creates an ntfy user/token and stores `DIUN_NTFY_TOKEN`.
+Subscribe the ntfy app to `https://ntfy.homelab.home.arpa/diun` with your ntfy
+account.
 
 ## Pre-commit checks
 

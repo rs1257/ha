@@ -6,9 +6,48 @@ cd "$PROJECT_DIR"
 
 action=${1:-update}
 
+env_value() {
+  local key=$1
+  sed -n "s/^${key}=//p" "$PROJECT_DIR/.env" | tail -n 1
+}
+
+data_root() {
+  local root=${DATA_ROOT:-}
+  if [[ -z $root ]]; then
+    root=$(env_value DATA_ROOT)
+  fi
+  printf '%s\n' "${root:-.}"
+}
+
+save_env_value() {
+  local key=$1
+  local value=$2
+  local env_file temp_file line found=false
+  env_file=$(readlink -f "$PROJECT_DIR/.env")
+  temp_file=$(mktemp "$env_file.XXXXXX")
+
+  while IFS= read -r line || [[ -n $line ]]; do
+    case "$line" in
+    "${key}="*)
+      if [[ $found == false ]]; then
+        printf '%s=%s\n' "$key" "$value" >>"$temp_file"
+        found=true
+      fi
+      ;;
+    *) printf '%s\n' "$line" >>"$temp_file" ;;
+    esac
+  done <"$env_file"
+  if [[ $found == false ]]; then
+    printf '%s=%s\n' "$key" "$value" >>"$temp_file"
+  fi
+
+  chmod 0600 "$temp_file"
+  mv -f "$temp_file" "$env_file"
+}
+
 pull_model() {
   local model attempt
-  model=$(sed -n 's/^OLLAMA_MODEL=//p' "$PROJECT_DIR/.env" | tail -n 1)
+  model=$(env_value OLLAMA_MODEL)
   model=${model:-llama3.2}
 
   docker compose up -d ollama
@@ -24,13 +63,9 @@ pull_model() {
 }
 
 prepare_dozzle_data() {
-  local data_root data_dir existing_files
-  data_root=${DATA_ROOT:-}
-  if [[ -z $data_root ]]; then
-    data_root=$(sed -n 's/^DATA_ROOT=//p' "$PROJECT_DIR/.env" | tail -n 1)
-  fi
-  data_root=${data_root:-.}
-  data_dir="$data_root/dozzle-data"
+  local root data_dir existing_files
+  root=$(data_root)
+  data_dir="$root/dozzle-data"
   install -d -m 0755 "$data_dir"
 
   if docker inspect --type container dozzle >/dev/null 2>&1; then
@@ -41,49 +76,20 @@ prepare_dozzle_data() {
   fi
 }
 
-save_dozzle_password() {
-  local password env_file temp_file line found=false
-  password=$1
-  env_file=$(readlink -f "$PROJECT_DIR/.env")
-  temp_file=$(mktemp "$env_file.XXXXXX")
-
-  while IFS= read -r line || [[ -n $line ]]; do
-    case "$line" in
-    DOZZLE_ADMIN_PASSWORD=*)
-      if [[ $found == false ]]; then
-        printf 'DOZZLE_ADMIN_PASSWORD=%s\n' "$password" >>"$temp_file"
-        found=true
-      fi
-      ;;
-    *) printf '%s\n' "$line" >>"$temp_file" ;;
-    esac
-  done <"$env_file"
-  if [[ $found == false ]]; then
-    printf 'DOZZLE_ADMIN_PASSWORD=%s\n' "$password" >>"$temp_file"
-  fi
-
-  chmod 0600 "$temp_file"
-  mv -f "$temp_file" "$env_file"
-}
-
 configure_dozzle_auth() {
-  local data_root data_dir users_file password users_tmp generated
-  data_root=${DATA_ROOT:-}
-  if [[ -z $data_root ]]; then
-    data_root=$(sed -n 's/^DATA_ROOT=//p' "$PROJECT_DIR/.env" | tail -n 1)
-  fi
-  data_root=${data_root:-.}
-  data_dir="$data_root/dozzle-data"
+  local root data_dir users_file password users_tmp generated
+  root=$(data_root)
+  data_dir="$root/dozzle-data"
   users_file="$data_dir/users.yml"
   if [[ -f $users_file ]]; then
     printf 'Using existing Dozzle users file: %s\n' "$users_file"
     return 0
   fi
 
-  password=$(sed -n 's/^DOZZLE_ADMIN_PASSWORD=//p' "$PROJECT_DIR/.env" | tail -n 1)
+  password=$(env_value DOZZLE_ADMIN_PASSWORD)
   if [[ -z $password ]]; then
     password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-    save_dozzle_password "$password"
+    save_env_value DOZZLE_ADMIN_PASSWORD "$password"
     generated=true
   else
     generated=false
@@ -105,14 +111,115 @@ configure_dozzle_auth() {
   fi
 }
 
-export_caddy_root_cert() {
-  local data_root dest attempt
-  data_root=${DATA_ROOT:-}
-  if [[ -z $data_root ]]; then
-    data_root=$(sed -n 's/^DATA_ROOT=//p' "$PROJECT_DIR/.env" | tail -n 1)
+configure_authelia_user() {
+  local root users_file password hash_line generated image
+  root=$(data_root)
+  install -d -m 0750 "$root/authelia-data"
+  users_file="$root/authelia-data/users_database.yml"
+  if [[ -d $users_file ]]; then
+    printf 'Removing invalid Authelia users path (Docker created a directory): %s\n' "$users_file" >&2
+    rm -rf -- "$users_file"
   fi
-  data_root=${data_root:-.}
-  dest="$data_root/caddy-root.crt"
+  if [[ -f $users_file ]]; then
+    printf 'Using existing Authelia users file: %s\n' "$users_file"
+    return 0
+  fi
+
+  password=$(env_value AUTHELIA_PASSWORD)
+  if [[ -z $password || $password == replace-with-* ]]; then
+    password=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+    save_env_value AUTHELIA_PASSWORD "$password"
+    generated=true
+  else
+    generated=false
+  fi
+
+  image=$(
+    docker compose config --format json 2>/dev/null |
+      python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["authelia"]["image"]; print(s)' \
+        2>/dev/null || true
+  )
+  image=${image:-authelia/authelia:4.39.28}
+  docker pull "$image" >/dev/null
+  hash_line=$(
+    docker run --rm -e AUTHELIA_HASH_PASSWORD="$password" --entrypoint /bin/sh "$image" -c \
+      'authelia crypto hash generate argon2 --password "$AUTHELIA_HASH_PASSWORD"' |
+      sed -n 's/^Digest: //p' | tail -n 1
+  )
+  if [[ -z $hash_line ]]; then
+    printf 'Failed to generate Authelia password hash.\n' >&2
+    return 1
+  fi
+
+  cat >"$users_file" <<EOF
+---
+users:
+  admin:
+    disabled: false
+    displayname: Admin
+    password: "$hash_line"
+    email: admin@localhost
+    groups:
+      - admins
+EOF
+  chmod 0600 "$users_file"
+  printf 'Generated Authelia admin user in %s.\n' "$users_file"
+  if [[ $generated == true ]]; then
+    printf 'Authelia username: admin\nAuthelia password: %s\n' "$password"
+    printf 'The password is saved in %s with mode 0600.\n' "$PROJECT_DIR/.env"
+  fi
+}
+
+configure_diun_ntfy() {
+  local token topic password attempt
+  topic=$(env_value DIUN_NTFY_TOPIC)
+  topic=${topic:-diun}
+  token=$(env_value DIUN_NTFY_TOKEN)
+  if [[ -n $token ]]; then
+    printf 'Using existing Diun ntfy token.\n'
+    return 0
+  fi
+
+  docker compose up -d ntfy >/dev/null
+  for attempt in {1..30}; do
+    if docker compose exec -T ntfy wget -q -O /dev/null http://127.0.0.1:80/v1/health 2>/dev/null ||
+      docker compose exec -T ntfy ntfy user list >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+
+  password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  if ! grep -qE '(^| )diun( |$)' < <(docker compose exec -T ntfy ntfy user list 2>/dev/null); then
+    docker compose exec -T -e NTFY_PASSWORD="$password" ntfy \
+      ntfy user add --role=user diun >/dev/null
+  fi
+  docker compose exec -T ntfy ntfy access diun "$topic" write-only >/dev/null || true
+
+  token=$(
+    docker compose exec -T ntfy ntfy token add diun 2>/dev/null |
+      sed -n 's/.*\(tk_[A-Za-z0-9]*\).*/\1/p' | tail -n 1
+  )
+  if [[ -z $token ]]; then
+    token=$(
+      docker compose exec -T ntfy ntfy token list diun 2>/dev/null |
+        sed -n 's/.*\(tk_[A-Za-z0-9]*\).*/\1/p' | tail -n 1
+    )
+  fi
+  if [[ -z $token ]]; then
+    printf 'Warning: could not create ntfy token for Diun; set DIUN_NTFY_TOKEN manually.\n' >&2
+    return 0
+  fi
+
+  save_env_value DIUN_NTFY_TOKEN "$token"
+  save_env_value DIUN_NTFY_TOPIC "$topic"
+  printf 'Configured Diun ntfy topic %s with a write token.\n' "$topic"
+}
+
+export_caddy_root_cert() {
+  local root dest attempt
+  root=$(data_root)
+  dest="$root/caddy-root.crt"
 
   docker compose up -d caddy >/dev/null
   for attempt in {1..30}; do
@@ -131,20 +238,31 @@ export_caddy_root_cert() {
   return 0
 }
 
+compose_profiles=()
+if [[ -n $(env_value TAILSCALE_AUTHKEY) ]]; then
+  compose_profiles=(--profile tailscale)
+fi
+
 case "$action" in
 install | update)
   prepare_dozzle_data
-  docker compose pull
+  configure_authelia_user
+  docker compose "${compose_profiles[@]}" pull
   configure_dozzle_auth
   pull_model
-  docker compose up -d --build --remove-orphans
+  docker compose "${compose_profiles[@]}" up -d --build --remove-orphans
+  configure_diun_ntfy
+  docker compose "${compose_profiles[@]}" up -d diun
   export_caddy_root_cert
+  if [[ ${#compose_profiles[@]} -eq 0 ]]; then
+    printf 'Tailscale profile idle (set TAILSCALE_AUTHKEY in .env to enable).\n'
+  fi
   ;;
 status)
-  docker compose ps
+  docker compose "${compose_profiles[@]}" ps
   ;;
 uninstall)
-  docker compose down
+  docker compose --profile tailscale down
   ;;
 *)
   echo "Usage: $0 {install|update|status|uninstall}" >&2
