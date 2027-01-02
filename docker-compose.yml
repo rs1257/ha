@@ -1,6 +1,6 @@
 services:
   ollama:
-    image: ollama/ollama:0.40.25
+    image: ollama/ollama:0.40.26
     container_name: ollama
     ports:
       - "127.0.0.1:11434:11434"
@@ -34,7 +34,7 @@ services:
       LANGSMITH_PROJECT: "${LANGSMITH_PROJECT:-langchain-app}"
 
   n8n:
-    image: docker.n8n.io/n8nio/n8n:3.7.4
+    image: docker.n8n.io/n8nio/n8n:3.8.6
     container_name: n8n
     environment:
       TZ: Europe/London
@@ -47,7 +47,7 @@ services:
     restart: unless-stopped
 
   obsidian:
-    image: lscr.io/linuxserver/obsidian:1.15.1
+    image: lscr.io/linuxserver/obsidian:1.16.2
     container_name: obsidian
     environment:
       PUID: "${PUID:-1000}"
@@ -62,7 +62,7 @@ services:
     restart: unless-stopped
 
   homepage:
-    image: ghcr.io/gethomepage/homepage:v2.11.0
+    image: ghcr.io/gethomepage/homepage:v2.11.1
     container_name: homepage
     environment:
       HOMEPAGE_ALLOWED_HOSTS: "${HOMEPAGE_ALLOWED_HOSTS:-homelab.home.arpa,homepage.homelab.home.arpa}"
@@ -85,7 +85,7 @@ services:
     restart: unless-stopped
 
   ntfy:
-    image: binwiederhier/ntfy:v2.38
+    image: binwiederhier/ntfy:v2.41
     container_name: ntfy
     command: ["serve"]
     environment:
@@ -99,7 +99,7 @@ services:
     restart: unless-stopped
 
   dozzle:
-    image: amir20/dozzle:v11.6.4
+    image: amir20/dozzle:v11.6.7
     container_name: dozzle
     environment:
       DOZZLE_NO_ANALYTICS: "true"
