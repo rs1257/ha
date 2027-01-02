@@ -7,8 +7,21 @@
 	}
 }
 
+# Authz only for documents/APIs — skip static assets (many parallel checks made
+# Homepage/Open WebUI feel very slow when every .js/.css hit Authelia).
 (authelia_gate) {
-	forward_auth authelia:9091 {
+	@authelia_check {
+		not path *.css *.js *.mjs *.map *.ico *.png *.svg *.jpg *.jpeg *.gif *.webp *.woff *.woff2 *.ttf *.otf *.txt
+		not path /_next/*
+		not path /_app/*
+		not path /static/*
+		not path /assets/*
+		not path /favicon*
+		not path /manifest.json
+		not path /site.webmanifest
+		not path /robots.txt
+	}
+	forward_auth @authelia_check authelia:9091 {
 		uri /api/authz/forward-auth
 		copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
 	}
@@ -35,8 +48,6 @@ homeassistant.{$LAN_DOMAIN} {
 	import tls_site
 	reverse_proxy {$HOME_ASSISTANT_URL} {
 		header_up Host {host}
-		header_up X-Forwarded-Host {host}
-		header_up X-Forwarded-Proto {scheme}
 		transport http {
 			read_timeout 0
 			write_timeout 0
