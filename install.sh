@@ -599,37 +599,12 @@ env_file = Path(sys.argv[1])
 lan_ip = sys.argv[2]
 home_assistant_url = sys.argv[3]
 lines = env_file.read_text().splitlines()
-homepage_allowed_hosts = next(
-    (
-        line.partition("=")[2]
-        for line in lines
-        if line.startswith("HOMEPAGE_ALLOWED_HOSTS=")
-    ),
-    "homelab.home.arpa,homepage.homelab.home.arpa",
-)
-homepage_allowed_hosts = list(
-    dict.fromkeys(
-        host.strip()
-        for host in homepage_allowed_hosts.split(",")
-        if host.strip()
-    )
-)
-lan_domain = next(
-    (
-        line.partition("=")[2].strip()
-        for line in lines
-        if line.startswith("LAN_DOMAIN=")
-    ),
-    "homelab.home.arpa",
-) or "homelab.home.arpa"
-    # Always allow any Host on this single-user LAN (avoids Homepage 400 → resets).
-    homepage_allowed_hosts = ["*"]
-
-    values = {
-        "DATA_ROOT": "/srv/ha-data",
-        "LAN_BIND_IP": lan_ip,
-        "HOMEPAGE_ALLOWED_HOSTS": "*",
-    }
+# Always allow any Host on this single-user LAN (avoids Homepage 400 → resets).
+values = {
+    "DATA_ROOT": "/srv/ha-data",
+    "LAN_BIND_IP": lan_ip,
+    "HOMEPAGE_ALLOWED_HOSTS": "*",
+}
 if home_assistant_url:
     values["HOME_ASSISTANT_DOCKER_URL"] = home_assistant_url
     # Hostname/IP only for Homepage ICMP ping (strip URL scheme/path/port).
