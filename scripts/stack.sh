@@ -233,8 +233,13 @@ configure_authelia_oidc() {
     image=${image:-authelia/authelia:4.39.28}
   fi
 
-  if [[ -z $(env_value AUTHELIA_OIDC_HMAC_SECRET) ]]; then
-    save_env_value AUTHELIA_OIDC_HMAC_SECRET "$(openssl rand -base64 48 | tr -d '\n')"
+  # Prefer OIDC_HMAC_SECRET; migrate old name if present.
+  if [[ -z $(env_value OIDC_HMAC_SECRET) ]]; then
+    if [[ -n $(env_value AUTHELIA_OIDC_HMAC_SECRET) ]]; then
+      save_env_value OIDC_HMAC_SECRET "$(env_value AUTHELIA_OIDC_HMAC_SECRET)"
+    else
+      save_env_value OIDC_HMAC_SECRET "$(openssl rand -base64 48 | tr -d '\n')"
+    fi
   fi
 
   for key in \

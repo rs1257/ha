@@ -209,7 +209,8 @@ services:
       AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET: "${AUTHELIA_JWT_SECRET:?Set AUTHELIA_JWT_SECRET in .env}"
       AUTHELIA_SESSION_SECRET: "${AUTHELIA_SESSION_SECRET:?Set AUTHELIA_SESSION_SECRET in .env}"
       AUTHELIA_STORAGE_ENCRYPTION_KEY: "${AUTHELIA_STORAGE_ENCRYPTION_KEY:?Set AUTHELIA_STORAGE_ENCRYPTION_KEY in .env}"
-      AUTHELIA_OIDC_HMAC_SECRET: "${AUTHELIA_OIDC_HMAC_SECRET:?Set AUTHELIA_OIDC_HMAC_SECRET in .env}"
+      # Not AUTHELIA_*-prefixed: Authelia auto-maps those to config keys and rejects unknown ones.
+      OIDC_HMAC_SECRET: "${OIDC_HMAC_SECRET:?Set OIDC_HMAC_SECRET in .env}"
     volumes:
       - ./authelia/configuration.yml:/config/configuration.yml:ro
       - "${DATA_ROOT:-.}/authelia-data/users_database.yml:/config/users_database.yml:ro"

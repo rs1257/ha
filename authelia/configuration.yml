@@ -60,7 +60,7 @@ definitions:
 # because PBKDF2 digests contain $ and Compose mangles them.
 identity_providers:
   oidc:
-    hmac_secret: '{{ env "AUTHELIA_OIDC_HMAC_SECRET" }}'
+    hmac_secret: '{{ env "OIDC_HMAC_SECRET" }}'
     jwks:
       - key_id: main
         algorithm: RS256
@@ -137,8 +137,6 @@ identity_providers:
         claims_policy: dozzle
         redirect_uris:
           - 'https://dozzle.{{ env "LAN_DOMAIN" }}/api/auth/callback'
-        post_logout_redirect_uris:
-          - 'https://dozzle.{{ env "LAN_DOMAIN" }}/login'
         scopes:
           - openid
           - profile

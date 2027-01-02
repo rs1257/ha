@@ -18,7 +18,7 @@ REQUIRED = (
     "AUTHELIA_JWT_SECRET",
     "AUTHELIA_SESSION_SECRET",
     "AUTHELIA_STORAGE_ENCRYPTION_KEY",
-    "AUTHELIA_OIDC_HMAC_SECRET",
+    "OIDC_HMAC_SECRET",
 )
 # Client secret digests are files under authelia-data/oidc-clients/, not .env.
 
@@ -28,7 +28,7 @@ LONG_KEYS = frozenset(
         "AUTHELIA_JWT_SECRET",
         "AUTHELIA_SESSION_SECRET",
         "AUTHELIA_STORAGE_ENCRYPTION_KEY",
-        "AUTHELIA_OIDC_HMAC_SECRET",
+        "OIDC_HMAC_SECRET",
     }
 )
 
