@@ -317,9 +317,47 @@ diagnose_tls() {
 }
 
 compose_profiles=()
-if [[ -n $(env_value TAILSCALE_AUTHKEY) ]]; then
-  compose_profiles=(--profile tailscale)
+# Optional stacks (off by default on ~12 GiB Proxmox hosts).
+# COMPOSE_PROFILES in .env may list: ai,obsidian,tailscale
+profiles_csv=$(env_value COMPOSE_PROFILES)
+if [[ -n $profiles_csv ]]; then
+  IFS=',' read -r -a _profile_items <<<"$profiles_csv"
+  for _p in "${_profile_items[@]}"; do
+    _p=${_p// /}
+    [[ -n $_p ]] && compose_profiles+=(--profile "$_p")
+  done
 fi
+if [[ -n $(env_value TAILSCALE_AUTHKEY) ]]; then
+  compose_profiles+=(--profile tailscale)
+fi
+if [[ $(env_value ENABLE_AI) == true || $(env_value ENABLE_AI) == 1 ]]; then
+  compose_profiles+=(--profile ai)
+fi
+if [[ $(env_value ENABLE_OBSIDIAN) == true || $(env_value ENABLE_OBSIDIAN) == 1 ]]; then
+  compose_profiles+=(--profile obsidian)
+fi
+
+recover_core() {
+  # Free RAM so Caddy stays up. On a 12 GiB host, AI/Obsidian must not run with
+  # the full core stack or the LXC OOMs (timeouts / connection resets).
+  printf 'Stopping heavy optional services (ai/obsidian profiles)...\n'
+  docker compose --profile ai --profile obsidian stop \
+    ollama open-webui assistant-api obsidian 2>/dev/null || true
+  docker compose stop beszel-agent diun 2>/dev/null || true
+  docker compose up -d \
+    caddy homepage ntfy dozzle vaultwarden uptime-kuma adguardhome n8n beszel
+  reload_caddy
+  printf '\nHost memory:\n'
+  free -h 2>/dev/null || true
+  printf '\nContainer stats:\n'
+  docker stats --no-stream 2>/dev/null || true
+  printf '\n'
+  diagnose_tls
+  printf '\nCore stack only. On a 12 GiB Proxmox box prefer:\n'
+  printf '  HAOS ~2 GiB, services LXC ~7 GiB, leave ~2–3 GiB for Proxmox.\n'
+  printf 'Enable AI only when needed (and stop Obsidian first):\n'
+  printf '  ENABLE_AI=true in .env, then: docker compose --profile ai up -d\n'
+}
 
 case "$action" in
 install | update)
@@ -327,7 +365,10 @@ install | update)
   configure_authelia_user
   docker compose "${compose_profiles[@]}" pull
   configure_dozzle_auth
-  pull_model
+  # Model pull is heavy; only on install or when explicitly requested.
+  if [[ $action == install || $(env_value OLLAMA_AUTO_PULL) == true ]]; then
+    pull_model
+  fi
   docker compose "${compose_profiles[@]}" up -d --build --remove-orphans
   configure_diun_ntfy
   docker compose "${compose_profiles[@]}" up -d diun
@@ -343,11 +384,14 @@ status)
 diagnose-tls)
   diagnose_tls
   ;;
+recover)
+  recover_core
+  ;;
 uninstall)
   docker compose --profile tailscale down
   ;;
 *)
-  echo "Usage: $0 {install|update|status|diagnose-tls|uninstall}" >&2
+  echo "Usage: $0 {install|update|status|diagnose-tls|recover|uninstall}" >&2
   exit 2
   ;;
 esac

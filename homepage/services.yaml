@@ -3,8 +3,6 @@
         icon: si-homeassistant
         href: https://homeassistant.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Home automation
-        siteMonitor: "{{HOMEPAGE_VAR_HA_MONITOR}}"
-        ping: "{{HOMEPAGE_VAR_HA_PING}}"
     - Wyoming Whisper:
         icon: mdi-microphone
         href: https://homeassistant.{{HOMEPAGE_VAR_LAN_DOMAIN}}/config/voice-assistants
@@ -18,80 +16,47 @@
         icon: si-n8n
         href: https://n8n.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Workflow automation
-        siteMonitor: http://n8n:5678
-        ping: n8n
     - Obsidian:
         icon: si-obsidian
         href: https://obsidian.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Notes vault
-        siteMonitor: http://obsidian:3000
-        ping: obsidian
     - Open WebUI:
         icon: si-ollama
         href: https://openwebui.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Local LLM chat
-        siteMonitor: http://open-webui:8080
-        ping: open-webui
     - Vaultwarden:
         icon: si-bitwarden
         href: https://vaultwarden.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Password manager
-        siteMonitor: http://vaultwarden:80
-        ping: vaultwarden
 - Network & Monitoring:
     - Proxmox:
         icon: mdi-server-network
         href: https://192.168.86.148:8006
         description: Virtualization management
-        ping: 192.168.86.148
-    - Caddy:
-        icon: mdi-lock
-        href: https://homepage.{{HOMEPAGE_VAR_LAN_DOMAIN}}
-        description: Reverse proxy / TLS
-        siteMonitor: http://caddy:80
-        ping: caddy
     - Authelia:
         icon: mdi-shield-account
         href: https://auth.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: SSO login portal
-        siteMonitor: http://authelia:9091
-        ping: authelia
     - AdGuard Home:
         icon: si-adguard
         href: https://dns.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Local DNS management
-        siteMonitor: http://adguardhome:80
-        ping: adguardhome
     - ntfy:
         icon: si-ntfy
         href: https://ntfy.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Notifications
-        siteMonitor: http://ntfy:80
-        ping: ntfy
     - Dozzle:
         icon: mdi-text-box-search-outline
         href: https://dozzle.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Container logs
-        siteMonitor: http://dozzle:8080
-        ping: dozzle
     - Beszel:
         icon: mdi-chart-areaspline
         href: https://beszel.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Host and container metrics
-        siteMonitor: http://beszel:8090
-        ping: beszel
     - Uptime Kuma:
         icon: si-uptimekuma
         href: https://uptime.{{HOMEPAGE_VAR_LAN_DOMAIN}}
         description: Service uptime monitoring
-        siteMonitor: http://uptime-kuma:3001
-        ping: uptime-kuma
-    - Ollama:
-        icon: si-ollama
-        href: https://openwebui.{{HOMEPAGE_VAR_LAN_DOMAIN}}
-        description: Local model backend
-        siteMonitor: http://ollama:11434
-        ping: ollama
     - Tailscale:
         icon: si-tailscale
         href: https://login.tailscale.com/admin/machines

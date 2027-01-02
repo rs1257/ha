@@ -1,9 +1,8 @@
 {
 	local_certs
-	# HTTP/3 (QUIC) often surfaces as ERR_SSL_PROTOCOL_ERROR / failed websockets
-	# on phones when the local CA is untrusted or UDP/443 is filtered.
+	# h1 only: HTTP/2 + flaky backends was showing up as browser connection resets.
 	servers {
-		protocols h1 h2
+		protocols h1
 	}
 }
 
@@ -13,7 +12,6 @@
 	header Strict-Transport-Security "max-age=0"
 }
 
-# Authelia portal only (no forward_auth gate — it was causing timeouts/resets).
 auth.{$LAN_DOMAIN} {
 	import tls_site
 	reverse_proxy authelia:9091

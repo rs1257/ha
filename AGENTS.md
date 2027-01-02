@@ -35,9 +35,15 @@ disabled by default.
   AdGuard rewrites and Google WiFi DNS stay manual; so do first-run HA
   onboarding and client trust stores.
 - Full backup = HAOS `vzdump` + archive of `/var/lib/ha-proxmox-stack` off-host.
-- Services LXC rootfs defaults to 64 GiB (`SERVICES_CT_DISK_GB`). Image pulls
-  (Ollama/Open WebUI/Obsidian) fail with `no space left on device` if the CT is
-  still on an older smaller disk — prune Docker then `pct resize` rootfs.
+- Sized for ~12 GiB Proxmox hosts: HAOS default 2 GiB, services LXC ~7 GiB,
+  leave headroom for Proxmox. Ollama/Open WebUI/assistant-api use Compose
+  profile `ai`; Obsidian uses profile `obsidian` — both off by default.
+  Enable with `ENABLE_AI=true` / `ENABLE_OBSIDIAN=true` (or `COMPOSE_PROFILES`)
+  and never run AI + Obsidian together on 12 GiB. OOM looks like browser
+  timeouts/connection resets — `scripts/stack.sh recover` stops heavies and
+  restores Caddy.
+- Image pulls fail with `no space left on device` on small disks — prune Docker
+  then `pct resize` rootfs.
 
 ## Security and configuration
 
