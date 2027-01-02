@@ -20,6 +20,7 @@ REQUIRED = (
     "AUTHELIA_STORAGE_ENCRYPTION_KEY",
     "AUTHELIA_OIDC_HMAC_SECRET",
 )
+# Client secret digests are files under authelia-data/oidc-clients/, not .env.
 
 # Authelia docs want long secrets in real deploys; CI/local placeholders match.
 LONG_KEYS = frozenset(

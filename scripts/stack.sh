@@ -247,6 +247,17 @@ configure_authelia_oidc() {
     fi
   done
 
+  # Store digests as files Authelia reads via secret filter — never in Compose .env
+  # (PBKDF2 digests contain $ and Compose interpolates them away).
+  clients_dir="$root/authelia-data/oidc-clients"
+  install -d -m 0750 "$clients_dir"
+  declare -A client_files=(
+    [OPENWEBUI]=open-webui
+    [BESZEL]=beszel
+    [DOZZLE]=dozzle
+    [VAULTWARDEN]=vaultwarden
+  )
+
   docker pull "$image" >/dev/null
   for key in OPENWEBUI BESZEL DOZZLE VAULTWARDEN; do
     secret_plain=$(env_value "OIDC_${key}_CLIENT_SECRET")
@@ -254,11 +265,12 @@ configure_authelia_oidc() {
       printf 'Missing OIDC_%s_CLIENT_SECRET after generate\n' "$key" >&2
       return 1
     fi
-    existing=$(compose_unescape "$(env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST")")
-    # Valid Authelia pbkdf2 digest already present (and re-escape for Compose).
-    if [[ $existing == \$pbkdf2-sha512\$* ]]; then
-      save_env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST" "$(compose_escape "$existing")"
-      continue
+    digest_file="$clients_dir/${client_files[$key]}.digest"
+    if [[ -f $digest_file ]]; then
+      existing=$(tr -d '\n' <"$digest_file")
+      if [[ $existing == \$pbkdf2-sha512\$* ]]; then
+        continue
+      fi
     fi
     digest=$(
       docker run --rm -e P="$secret_plain" --entrypoint /bin/sh "$image" -c \
@@ -269,13 +281,15 @@ configure_authelia_oidc() {
       printf 'Failed to hash OIDC client secret for %s\n' "$key" >&2
       return 1
     fi
-    save_env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST" "$(compose_escape "$digest")"
+    printf '%s\n' "$digest" >"$digest_file"
+    chmod 0600 "$digest_file"
   done
 
   for key in OPENWEBUI BESZEL DOZZLE VAULTWARDEN; do
-    existing=$(compose_unescape "$(env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST")")
+    digest_file="$clients_dir/${client_files[$key]}.digest"
+    existing=$(tr -d '\n' <"$digest_file" 2>/dev/null || true)
     if [[ $existing != \$pbkdf2-sha512\$* ]]; then
-      printf 'OIDC digest invalid for %s (Compose may have stripped \$)\n' "$key" >&2
+      printf 'OIDC digest file invalid for %s (%s)\n' "$key" "$digest_file" >&2
       return 1
     fi
   done
@@ -477,21 +491,20 @@ if [[ -n $(env_value TAILSCALE_AUTHKEY) ]]; then
 fi
 
 recover_core() {
-  # Recreate the proxy path and show host pressure without assuming OOM.
-  printf 'Force-recreating Homepage + Caddy and checking health...\n'
-  docker compose up -d --force-recreate --no-deps homepage
-  reload_caddy
+  # Restore the proxy path without depending on Authelia/OIDC health.
+  printf 'Force-recreating Homepage + Caddy (Authelia optional for core pages)...\n'
+  docker compose up -d --force-recreate --no-deps homepage caddy
+  sleep 2
+  printf '\nAuthelia status (OIDC only; must not block Homepage):\n'
+  docker compose ps authelia 2>/dev/null || true
+  docker compose logs authelia --tail 30 2>/dev/null || true
   printf '\nHost memory:\n'
   free -h 2>/dev/null || true
-  printf '\nDisk:\n'
-  df -h / 2>/dev/null || true
-  printf '\nContainer stats:\n'
-  docker stats --no-stream 2>/dev/null || true
   printf '\nCompose ps:\n'
   docker compose ps 2>/dev/null || true
   printf '\nInternal backend probes:\n'
-  docker compose exec -T homepage wget -qSO- http://127.0.0.1:3000/ 2>&1 | head -20 || true
-  docker compose exec -T caddy wget -qSO- http://homepage:3000/ 2>&1 | head -20 || true
+  docker compose exec -T homepage wget -qSO- http://127.0.0.1:3000/ 2>&1 | head -15 || true
+  docker compose exec -T caddy wget -qSO- http://homepage:3000/ 2>&1 | head -15 || true
   printf '\n'
   diagnose_tls
 }

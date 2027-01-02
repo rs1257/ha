@@ -2,10 +2,6 @@
 theme: auto
 server:
   address: tcp://:9091/
-  endpoints:
-    authz:
-      forward-auth:
-        implementation: ForwardAuth
 
 log:
   level: info
@@ -55,13 +51,13 @@ notifier:
   filesystem:
     filename: /data/notification.txt
 
-# Custom claims for apps that need roles beyond standard OIDC groups.
 definitions:
   user_attributes:
     dozzle_roles:
       expression: '"dozzle-admins" in groups or "admins" in groups ? ["all"] : "dozzle-users" in groups ? ["download"] : []'
 
-# OIDC IdP — apps authenticate to Authelia directly (not Caddy forward_auth).
+# OIDC IdP — client secret digests live as files under /data (not Compose .env),
+# because PBKDF2 digests contain $ and Compose mangles them.
 identity_providers:
   oidc:
     hmac_secret: '{{ env "AUTHELIA_OIDC_HMAC_SECRET" }}'
@@ -91,7 +87,7 @@ identity_providers:
     clients:
       - client_id: open-webui
         client_name: Open WebUI
-        client_secret: '{{ env "AUTHELIA_OIDC_OPENWEBUI_CLIENT_SECRET_DIGEST" }}'
+        client_secret: '{{ secret "/data/oidc-clients/open-webui.digest" }}'
         public: false
         authorization_policy: one_factor
         require_pkce: true
@@ -113,7 +109,7 @@ identity_providers:
 
       - client_id: beszel
         client_name: Beszel
-        client_secret: '{{ env "AUTHELIA_OIDC_BESZEL_CLIENT_SECRET_DIGEST" }}'
+        client_secret: '{{ secret "/data/oidc-clients/beszel.digest" }}'
         public: false
         authorization_policy: one_factor
         require_pkce: true
@@ -134,7 +130,7 @@ identity_providers:
 
       - client_id: dozzle
         client_name: Dozzle
-        client_secret: '{{ env "AUTHELIA_OIDC_DOZZLE_CLIENT_SECRET_DIGEST" }}'
+        client_secret: '{{ secret "/data/oidc-clients/dozzle.digest" }}'
         public: false
         authorization_policy: one_factor
         require_pkce: false
@@ -158,7 +154,7 @@ identity_providers:
 
       - client_id: vaultwarden
         client_name: Vaultwarden
-        client_secret: '{{ env "AUTHELIA_OIDC_VAULTWARDEN_CLIENT_SECRET_DIGEST" }}'
+        client_secret: '{{ secret "/data/oidc-clients/vaultwarden.digest" }}'
         public: false
         authorization_policy: one_factor
         require_pkce: true

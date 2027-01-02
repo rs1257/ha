@@ -106,8 +106,6 @@ services:
   dozzle:
     image: amir20/dozzle:v11.6.4
     container_name: dozzle
-    depends_on:
-      - authelia
     environment:
       DOZZLE_NO_ANALYTICS: "true"
       DOZZLE_AUTH_PROVIDER: oidc
@@ -154,8 +152,6 @@ services:
     depends_on:
       ollama:
         condition: service_healthy
-      authelia:
-        condition: service_started
     environment:
       OLLAMA_BASE_URL: http://ollama:11434
       WEBUI_SECRET_KEY: "${OPEN_WEBUI_SECRET_KEY:?Set OPEN_WEBUI_SECRET_KEY in .env}"
@@ -187,13 +183,11 @@ services:
   vaultwarden:
     image: vaultwarden/server:1.38.0-alpine
     container_name: vaultwarden
-    depends_on:
-      - authelia
     environment:
       DOMAIN: "https://vaultwarden.${LAN_DOMAIN:-homelab.home.arpa}"
       SIGNUPS_ALLOWED: "${VAULTWARDEN_SIGNUPS_ALLOWED:-true}"
       ADMIN_TOKEN: "${VAULTWARDEN_ADMIN_TOKEN:-}"
-      SSO_ENABLED: "true"
+      SSO_ENABLED: "${VAULTWARDEN_SSO_ENABLED:-true}"
       SSO_ONLY: "false"
       SSO_AUTHORITY: "https://auth.${LAN_DOMAIN:-homelab.home.arpa}"
       SSO_CLIENT_ID: vaultwarden
@@ -216,11 +210,6 @@ services:
       AUTHELIA_SESSION_SECRET: "${AUTHELIA_SESSION_SECRET:?Set AUTHELIA_SESSION_SECRET in .env}"
       AUTHELIA_STORAGE_ENCRYPTION_KEY: "${AUTHELIA_STORAGE_ENCRYPTION_KEY:?Set AUTHELIA_STORAGE_ENCRYPTION_KEY in .env}"
       AUTHELIA_OIDC_HMAC_SECRET: "${AUTHELIA_OIDC_HMAC_SECRET:?Set AUTHELIA_OIDC_HMAC_SECRET in .env}"
-      # Digests are written by scripts/stack.sh configure_authelia_oidc before up.
-      AUTHELIA_OIDC_OPENWEBUI_CLIENT_SECRET_DIGEST: "${AUTHELIA_OIDC_OPENWEBUI_CLIENT_SECRET_DIGEST:-}"
-      AUTHELIA_OIDC_BESZEL_CLIENT_SECRET_DIGEST: "${AUTHELIA_OIDC_BESZEL_CLIENT_SECRET_DIGEST:-}"
-      AUTHELIA_OIDC_DOZZLE_CLIENT_SECRET_DIGEST: "${AUTHELIA_OIDC_DOZZLE_CLIENT_SECRET_DIGEST:-}"
-      AUTHELIA_OIDC_VAULTWARDEN_CLIENT_SECRET_DIGEST: "${AUTHELIA_OIDC_VAULTWARDEN_CLIENT_SECRET_DIGEST:-}"
     volumes:
       - ./authelia/configuration.yml:/config/configuration.yml:ro
       - "${DATA_ROOT:-.}/authelia-data/users_database.yml:/config/users_database.yml:ro"
