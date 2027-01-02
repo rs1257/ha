@@ -21,7 +21,16 @@ auth.{$LAN_DOMAIN} {
 # Homepage on DNS names and the LAN IP.
 {$LAN_DOMAIN}, homepage.{$LAN_DOMAIN}, {$LAN_BIND_IP} {
 	import tls_site
-	reverse_proxy homepage:3000
+	# Retry briefly across Homepage restarts (OOM/recreate showed up as browser resets).
+	reverse_proxy homepage:3000 {
+		lb_try_duration 15s
+		lb_try_interval 250ms
+		transport http {
+			read_timeout 30s
+			write_timeout 30s
+			response_header_timeout 30s
+		}
+	}
 }
 
 homeassistant.{$LAN_DOMAIN} {

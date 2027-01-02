@@ -425,8 +425,15 @@ diagnose_tls() {
     "$(docker compose exec -T caddy grep -q openwebui /etc/caddy/Caddyfile 2>/dev/null && echo yes || echo NO)"
 
   docker compose ps caddy authelia homepage open-webui vaultwarden uptime-kuma beszel 2>/dev/null || true
+  printf '\nRestart counts (flapping?):\n'
+  docker inspect -f '{{.Name}} restarts={{.RestartCount}} oom={{.State.OOMKilled}} status={{.State.Status}}' \
+    caddy homepage authelia 2>/dev/null || true
+  printf 'MemAvailable: '
+  awk '/MemAvailable:/ {printf "%s kB\n", $2}' /proc/meminfo 2>/dev/null || true
   printf '\nCaddy last logs:\n'
   docker compose logs caddy --tail 40 2>/dev/null || true
+  printf '\nHomepage last logs:\n'
+  docker compose logs homepage --tail 30 2>/dev/null || true
   printf '\nAuthelia last logs:\n'
   docker compose logs authelia --tail 20 2>/dev/null || true
 
