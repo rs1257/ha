@@ -306,14 +306,25 @@ generates `VAULTWARDEN_ADMIN_TOKEN` for `/admin`. Signups stay enabled until
 you create your account; then set `VAULTWARDEN_SIGNUPS_ALLOWED=false` in `.env`
 and run `./install.sh update`.
 
-Authelia SSO is at `https://auth.homelab.home.arpa`. Caddy `forward_auth`
-protects Homepage (including LAN IP), n8n, Obsidian, Dozzle, AdGuard UI,
-Beszel, Open WebUI, and Uptime Kuma. Static assets skip the gate so pages stay
-fast; authz uses short timeouts so a down Authelia fails quickly instead of
-hanging. **Not gated:** Home Assistant, Vaultwarden, and ntfy (apps/API
-clients). Forward-auth is a gate in front of apps — many still show their own
-login unless you also configure OIDC. Login: `admin` /
-`AUTHELIA_PASSWORD` in the persistent `.env` (printed on first generate).
+Authelia is the **OIDC identity provider** at `https://auth.homelab.home.arpa`
+(not a Caddy `forward_auth` gate — that pattern caused connection resets here).
+
+| App | OIDC login |
+|---|---|
+| **Open WebUI** | Built-in “Sign in with Authelia” (`OAUTH_*` env) |
+| **Dozzle** | Full OIDC (`DOZZLE_AUTH_PROVIDER=oidc`); roles via `dozzle_roles` claim |
+| **Vaultwarden** | SSO button (`SSO_*` env); master password still required by design |
+| **Beszel** | Client pre-registered; finish OAuth2 in Beszel UI (see below) |
+| **Uptime Kuma** | No user OIDC login (Authelia guide is client-credentials for monitors only) |
+| **n8n** | OIDC is enterprise-only; keep local login |
+| **Homepage / Obsidian / AdGuard / ntfy / HA** | No usable OIDC login path |
+
+- Portal: `admin` / `AUTHELIA_PASSWORD` in `.env`. Groups on admin include
+  `admins`, `openwebui-admin`, `dozzle-admins`.
+- **Beszel UI:** Settings → users → OAuth2 → OpenID Connect:
+  - Client ID `beszel`, secret `OIDC_BESZEL_CLIENT_SECRET`
+  - Auth/Token/Userinfo: `https://auth.…/api/oidc/{authorization,token,userinfo}`
+- After changing OIDC secrets, re-run `./install.sh update` so digests refresh.
 
 Tailscale runs in the services LXC. Create a reusable auth key in the
 Tailscale admin console, set `TAILSCALE_AUTHKEY` in the persistent `.env`, and

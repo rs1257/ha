@@ -161,6 +161,9 @@ users:
     email: admin@localhost
     groups:
       - admins
+      - openwebui
+      - openwebui-admin
+      - dozzle-admins
 EOF
   chmod 0600 "$users_file"
   printf 'Generated Authelia admin user in %s.\n' "$users_file"
@@ -168,6 +171,89 @@ EOF
     printf 'Authelia username: admin\nAuthelia password: %s\n' "$password"
     printf 'The password is saved in %s with mode 0600.\n' "$PROJECT_DIR/.env"
   fi
+}
+
+ensure_authelia_oidc_groups() {
+  local root users_file
+  root=$(data_root)
+  users_file="$root/authelia-data/users_database.yml"
+  [[ -f $users_file ]] || return 0
+  python3 - "$users_file" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+needed = ["openwebui", "openwebui-admin", "dozzle-admins"]
+missing = [g for g in needed if f"- {g}" not in text and f"- '{g}'" not in text]
+if not missing or "groups:" not in text:
+    raise SystemExit(0)
+lines = text.splitlines()
+out = []
+for line in lines:
+    out.append(line)
+    if line.strip() == "groups:":
+        for g in needed:
+            out.append(f"      - {g}")
+path.write_text("\n".join(out) + "\n")
+PY
+}
+
+configure_authelia_oidc() {
+  local root secrets_dir jwks image secret_plain digest key
+  root=$(data_root)
+  secrets_dir="$root/authelia-data/secrets/oidc"
+  install -d -m 0750 "$root/authelia-data" "$secrets_dir"
+  jwks="$root/authelia-data/oidc-jwks.pem"
+
+  # Symlink path used by Authelia template secret filter.
+  install -d -m 0750 "$root/authelia-data/secrets/oidc"
+  if [[ ! -f $jwks ]]; then
+    openssl genrsa -out "$jwks" 2048
+    chmod 0600 "$jwks"
+    printf 'Generated Authelia OIDC JWKS key at %s\n' "$jwks"
+  fi
+  # Keep a copy under secrets path for clarity (same inode via hardlink if possible).
+  ln -f "$jwks" "$secrets_dir/jwks.pem" 2>/dev/null || cp -f "$jwks" "$secrets_dir/jwks.pem"
+
+  image=$(
+    docker compose config --format json 2>/dev/null |
+      python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["authelia"]["image"])' \
+        2>/dev/null || true
+  )
+  image=${image:-authelia/authelia:4.39.28}
+
+  if [[ -z $(env_value AUTHELIA_OIDC_HMAC_SECRET) ]]; then
+    save_env_value AUTHELIA_OIDC_HMAC_SECRET "$(openssl rand -base64 48 | tr -d '\n')"
+  fi
+
+  for key in \
+    OIDC_OPENWEBUI_CLIENT_SECRET \
+    OIDC_BESZEL_CLIENT_SECRET \
+    OIDC_DOZZLE_CLIENT_SECRET \
+    OIDC_VAULTWARDEN_CLIENT_SECRET; do
+    if [[ -z $(env_value "$key") ]]; then
+      save_env_value "$key" "$(openssl rand -base64 32 | tr -d '\n=/+' | head -c 48)"
+    fi
+  done
+
+  docker pull "$image" >/dev/null
+  for key in OPENWEBUI BESZEL DOZZLE VAULTWARDEN; do
+    secret_plain=$(env_value "OIDC_${key}_CLIENT_SECRET")
+    digest=$(
+      docker run --rm -e P="$secret_plain" --entrypoint /bin/sh "$image" -c \
+        'authelia crypto hash generate pbkdf2 --variant sha512 --password "$P"' |
+        sed -n 's/^Digest: //p' | tail -n 1
+    )
+    if [[ -z $digest ]]; then
+      printf 'Failed to hash OIDC client secret for %s\n' "$key" >&2
+      return 1
+    fi
+    save_env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST" "$digest"
+  done
+
+  ensure_authelia_oidc_groups
+  printf 'Authelia OIDC clients ready: open-webui, beszel, dozzle, vaultwarden.\n'
 }
 
 configure_diun_ntfy() {
@@ -386,6 +472,7 @@ case "$action" in
 install | update)
   prepare_dozzle_data
   configure_authelia_user
+  configure_authelia_oidc
   docker compose "${compose_profiles[@]}" pull
   configure_dozzle_auth
   # Model pull is heavy; only on install or when explicitly requested.
@@ -400,6 +487,11 @@ install | update)
   if [[ ${#compose_profiles[@]} -eq 0 ]]; then
     printf 'Tailscale profile idle (set TAILSCALE_AUTHKEY in .env to enable).\n'
   fi
+  domain=$(env_value LAN_DOMAIN)
+  domain=${domain:-homelab.home.arpa}
+  printf 'OIDC ready: openwebui, dozzle, vaultwarden (auto); beszel (finish in UI).\n'
+  printf '  https://openwebui.%s  https://dozzle.%s  https://vaultwarden.%s\n' \
+    "$domain" "$domain" "$domain"
   ;;
 status)
   docker compose "${compose_profiles[@]}" ps

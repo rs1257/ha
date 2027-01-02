@@ -12,45 +12,18 @@
 	header Strict-Transport-Security "max-age=0"
 }
 
-# SSO gate: documents/APIs only. Skip static assets so pages stay fast.
-# Short dial/header timeouts so a sick Authelia fails fast instead of hanging.
-(authelia_gate) {
-	@authelia_check {
-		not path *.css *.js *.mjs *.map *.ico *.png *.svg *.jpg *.jpeg *.gif *.webp *.woff *.woff2 *.ttf *.otf *.txt
-		not path /_next/*
-		not path /_app/*
-		not path /static/*
-		not path /assets/*
-		not path /favicon*
-		not path /manifest.json
-		not path /site.webmanifest
-		not path /robots.txt
-	}
-	forward_auth @authelia_check authelia:9091 {
-		uri /api/authz/forward-auth
-		copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
-		header_up X-Forwarded-Proto {scheme}
-		header_up X-Forwarded-Host {host}
-		transport http {
-			dial_timeout 2s
-			response_header_timeout 3s
-		}
-	}
-}
-
+# Authelia portal only — no forward_auth gate (it caused connection resets).
 auth.{$LAN_DOMAIN} {
 	import tls_site
 	reverse_proxy authelia:9091
 }
 
-# Homepage on DNS names and the LAN IP (IP access still requires SSO cookie).
+# Homepage on DNS names and the LAN IP.
 {$LAN_DOMAIN}, homepage.{$LAN_DOMAIN}, {$LAN_BIND_IP} {
 	import tls_site
-	import authelia_gate
 	reverse_proxy homepage:3000
 }
 
-# Ungated: companion apps / API clients.
 homeassistant.{$LAN_DOMAIN} {
 	import tls_site
 	reverse_proxy {$HOME_ASSISTANT_URL} {
@@ -64,13 +37,11 @@ homeassistant.{$LAN_DOMAIN} {
 
 n8n.{$LAN_DOMAIN} {
 	import tls_site
-	import authelia_gate
 	reverse_proxy n8n:5678
 }
 
 obsidian.{$LAN_DOMAIN} {
 	import tls_site
-	import authelia_gate
 	reverse_proxy obsidian:3000
 }
 
@@ -81,31 +52,26 @@ ntfy.{$LAN_DOMAIN} {
 
 dozzle.{$LAN_DOMAIN} {
 	import tls_site
-	import authelia_gate
 	reverse_proxy dozzle:8080
 }
 
 dns.{$LAN_DOMAIN} {
 	import tls_site
-	import authelia_gate
 	reverse_proxy adguardhome:80
 }
 
 beszel.{$LAN_DOMAIN} {
 	import tls_site
-	import authelia_gate
 	reverse_proxy beszel:8090
 }
 
 openwebui.{$LAN_DOMAIN} {
 	import tls_site
-	import authelia_gate
 	reverse_proxy open-webui:8080
 }
 
 uptime.{$LAN_DOMAIN} {
 	import tls_site
-	import authelia_gate
 	reverse_proxy uptime-kuma:3001
 }
 

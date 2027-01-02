@@ -646,6 +646,11 @@ for key in (
     "AUTHELIA_SESSION_SECRET",
     "AUTHELIA_STORAGE_ENCRYPTION_KEY",
     "AUTHELIA_PASSWORD",
+    "AUTHELIA_OIDC_HMAC_SECRET",
+    "OIDC_OPENWEBUI_CLIENT_SECRET",
+    "OIDC_BESZEL_CLIENT_SECRET",
+    "OIDC_DOZZLE_CLIENT_SECRET",
+    "OIDC_VAULTWARDEN_CLIENT_SECRET",
 ):
     current = next(
         (
@@ -656,11 +661,12 @@ for key in (
         "",
     )
     if not current or current.startswith("replace-with-"):
-        # Authelia storage/session secrets must be >= 64 chars.
+        # Authelia storage/session/OIDC secrets must be long.
         if key in (
             "AUTHELIA_JWT_SECRET",
             "AUTHELIA_SESSION_SECRET",
             "AUTHELIA_STORAGE_ENCRYPTION_KEY",
+            "AUTHELIA_OIDC_HMAC_SECRET",
         ):
             values[key] = secrets.token_urlsafe(48)
         else:
