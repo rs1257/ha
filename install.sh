@@ -517,7 +517,7 @@ sync_project() {
   TEMP_PATHS+=("$archive")
   tar -C "$PROJECT_ROOT" -czf "$archive" \
     Dockerfile .dockerignore Caddyfile docker-compose.yml .env.example README.md \
-    homeassistant-http.yaml.example pyproject.toml uv.lock langgraph.json \
+    homeassistant-http.md.example pyproject.toml uv.lock langgraph.json \
     homepage src scripts/stack.sh
   pct push "$SERVICES_CT_ID" "$archive" /tmp/ha-proxmox-project.tar.gz
   pct exec "$SERVICES_CT_ID" -- bash -s <<'SYNC_PROJECT'
@@ -653,7 +653,7 @@ env_file.chmod(0o600)
 PY
   chown 100000:100000 "$DATA_DIR/.env"
 
-  python3 - "$DATA_DIR/homeassistant-http.yaml" "$ip_address" "$caddy_network_subnet" <<'PY'
+  python3 - "$DATA_DIR/homeassistant-http.md" "$ip_address" "$caddy_network_subnet" <<'PY'
 from pathlib import Path
 import sys
 
@@ -663,21 +663,29 @@ caddy_subnet = sys.argv[3]
 snippet.write_text(
     "\n".join(
         [
-            "# Add this to Home Assistant configuration.yaml, then restart HA core.",
-            "# Required so Caddy's HTTPS reverse proxy is trusted.",
-            "http:",
-            "  use_x_forwarded_for: true",
-            "  trusted_proxies:",
-            f"    - {lan_ip}",
-            f"    - {caddy_subnet}",
+            "# Home Assistant reverse-proxy settings (manual fallback)",
+            "",
+            "Home Assistant 2026.8+ stores HTTP settings in the UI / `.storage/http`,",
+            "not in `configuration.yaml`. Do **not** add an `http:` YAML block.",
+            "",
+            "Automated path: `./install.sh update` writes these into HAOS via the",
+            "guest agent. If that fails, set them manually:",
+            "",
+            "1. Settings → System → Network → HTTP server",
+            "2. Enable **Trust X-Forwarded-For**",
+            "3. Trusted proxies:",
+            f"   - `{lan_ip}/32`",
+            f"   - `{caddy_subnet}`",
+            "4. Save and confirm when prompted after restart",
             "",
         ]
     )
 )
 snippet.chmod(0o644)
 PY
-  chown 100000:100000 "$DATA_DIR/homeassistant-http.yaml"
-  echo "Wrote Home Assistant proxy snippet to $DATA_DIR/homeassistant-http.yaml"
+  chown 100000:100000 "$DATA_DIR/homeassistant-http.md"
+  rm -f "$DATA_DIR/homeassistant-http.yaml"
+  echo "Wrote Home Assistant proxy notes to $DATA_DIR/homeassistant-http.md"
 
   configure_haos_trusted_proxies "$ip_address" "$caddy_network_subnet"
 
@@ -740,12 +748,14 @@ haos_guest_write_file() {
     >/dev/null
 }
 
-# Idempotently configure HAOS http.trusted_proxies so Caddy can send X-Forwarded-For.
+# Idempotently set HAOS reverse-proxy trust in .storage/http (UI/network store).
+# YAML http: blocks are ignored after HA 2026.8 migration and raise repairs.
 configure_haos_trusted_proxies() {
   local services_ip=$1
   local caddy_subnet=$2
-  local config_dir package_file config_file current_package desired_package
-  local config_text updated_config changed=false
+  local config_dir storage_file package_file config_file
+  local storage_text updated_storage config_text updated_config
+  local proxy_host changed=false
 
   [[ -n $HA_VM_ID ]] || return 0
   if ! is_vm_running "$HA_VM_ID"; then
@@ -753,7 +763,7 @@ configure_haos_trusted_proxies() {
     return 0
   fi
   if ! haos_guest_exec true >/dev/null 2>&1; then
-    echo "Warning: HAOS QEMU Guest Agent exec is unavailable; leave $DATA_DIR/homeassistant-http.yaml for manual merge." >&2
+    echo "Warning: HAOS QEMU Guest Agent exec is unavailable; see $DATA_DIR/homeassistant-http.md." >&2
     return 0
   fi
 
@@ -761,106 +771,202 @@ configure_haos_trusted_proxies() {
   for candidate in \
     /mnt/data/supervisor/homeassistant \
     /config; do
-    if haos_guest_exec test -f "$candidate/configuration.yaml" >/dev/null 2>&1; then
+    if haos_guest_exec test -d "$candidate" >/dev/null 2>&1; then
       config_dir=$candidate
       break
     fi
   done
   if [[ -z $config_dir ]]; then
-    echo "Warning: could not find Home Assistant configuration.yaml in the HAOS VM yet." >&2
+    echo "Warning: could not find Home Assistant config dir in the HAOS VM yet." >&2
     echo "Finish HAOS onboarding, then re-run ./install.sh update." >&2
     return 0
   fi
 
-  package_file="$config_dir/packages/ha_proxmox_stack.yaml"
-  config_file="$config_dir/configuration.yaml"
-  desired_package=$(printf '%s\n' \
-    '# Managed by ha-proxmox-stack install.sh. Do not edit.' \
-    'http:' \
-    '  use_x_forwarded_for: true' \
-    '  trusted_proxies:' \
-    "    - $services_ip" \
-    "    - $caddy_subnet" \
-    '')
-
-  current_package=$(haos_guest_exec cat "$package_file" 2>/dev/null || true)
-  if [[ $current_package != "$desired_package" ]]; then
-    haos_guest_exec mkdir -p "$config_dir/packages" >/dev/null
-    haos_guest_write_file "$package_file" "$desired_package"
-    changed=true
-    echo "Updated HAOS package $package_file"
+  if [[ $services_ip == */* ]]; then
+    proxy_host=$services_ip
   else
-    echo "HAOS trusted_proxies package already up to date."
+    proxy_host="$services_ip/32"
   fi
 
-  config_text=$(haos_guest_exec cat "$config_file") || {
-    echo "Warning: could not read $config_file; skip packages include." >&2
-    return 0
-  }
-  updated_config=$(printf '%s' "$config_text" | python3 -c '
+  storage_file="$config_dir/.storage/http"
+  package_file="$config_dir/packages/ha_proxmox_stack.yaml"
+  config_file="$config_dir/configuration.yaml"
+
+  # Stop Core briefly so the store is not rewritten out from under us.
+  HAOS_GUEST_EXEC_TIMEOUT=120 haos_guest_exec ha core stop >/dev/null 2>&1 ||
+    HAOS_GUEST_EXEC_TIMEOUT=120 haos_guest_exec bash -c 'ha core stop' >/dev/null 2>&1 ||
+    echo "Warning: could not stop Home Assistant Core before editing HTTP store." >&2
+
+  haos_guest_exec mkdir -p "$config_dir/.storage" >/dev/null 2>&1 || true
+  storage_text=$(haos_guest_exec cat "$storage_file" 2>/dev/null || true)
+  storage_status=0
+  updated_storage=$(
+    printf '%s' "$storage_text" | python3 -c '
+import json
+import sys
+from datetime import datetime, timezone
+
+proxy_host, caddy_subnet = sys.argv[1], sys.argv[2]
+raw = sys.stdin.read().strip()
+now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+if raw:
+    try:
+        doc = json.loads(raw)
+    except json.JSONDecodeError:
+        doc = {}
+else:
+    doc = {}
+
+if not isinstance(doc, dict):
+    doc = {}
+doc.setdefault("version", 3)
+doc.setdefault("minor_version", 2)
+doc["key"] = "http"
+data = doc.get("data")
+if not isinstance(data, dict):
+    data = {}
+    doc["data"] = data
+
+def ensure_slot(name: str) -> dict:
+    slot = data.get(name)
+    if not isinstance(slot, dict):
+        slot = {
+            "server_port": 80,
+            "cors_allowed_origins": ["https://cast.home-assistant.io"],
+            "login_attempts_threshold": -1,
+            "ip_ban_enabled": True,
+            "ssl_profile": "intermediate_v6",
+            "use_x_frame_options": True,
+            "ssl_peer_certificate_remote": False,
+            "created_at": now,
+            "error": None,
+            "error_message": None,
+        }
+        data[name] = slot
+    return slot
+
+def merge_proxies(slot: dict) -> bool:
+    slot_changed = False
+    if slot.get("use_x_forwarded_for") is not True:
+        slot["use_x_forwarded_for"] = True
+        slot_changed = True
+    proxies = []
+    existing = slot.get("trusted_proxies")
+    if isinstance(existing, list):
+        proxies = [str(item) for item in existing]
+    for item in (proxy_host, caddy_subnet):
+        if item not in proxies:
+            proxies.append(item)
+            slot_changed = True
+    normalized = []
+    for item in proxies:
+        if item.count(".") == 3 and "/" not in item:
+            item = f"{item}/32"
+        if item not in normalized:
+            normalized.append(item)
+    if normalized != proxies:
+        slot_changed = True
+    slot["trusted_proxies"] = normalized
+    slot["error"] = None
+    slot["error_message"] = None
+    slot.setdefault("created_at", now)
+    return slot_changed
+
+changed_doc = False
+stable = ensure_slot("stable")
+if merge_proxies(stable):
+    changed_doc = True
+pending = data.get("pending")
+if isinstance(pending, dict) and pending.get("error") is None:
+    if merge_proxies(pending):
+        changed_doc = True
+elif pending is not None:
+    data["pending"] = None
+    changed_doc = True
+else:
+    data.setdefault("pending", None)
+
+if data.get("yaml_migration_done") is not True:
+    data["yaml_migration_done"] = True
+    changed_doc = True
+
+if changed_doc or not raw:
+    json.dump(doc, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+    raise SystemExit(0)
+raise SystemExit(2)
+' "$proxy_host" "$caddy_subnet"
+  ) || storage_status=$?
+  if [[ $storage_status -eq 0 ]]; then
+    haos_guest_write_file "$storage_file" "$updated_storage"
+    changed=true
+    echo "Updated HAOS HTTP store trusted_proxies ($proxy_host, $caddy_subnet)."
+  elif [[ $storage_status -eq 2 ]]; then
+    echo "HAOS HTTP store trusted_proxies already up to date."
+  else
+    echo "Warning: could not update HAOS .storage/http; see $DATA_DIR/homeassistant-http.md." >&2
+  fi
+
+  # Remove obsolete YAML http package (causes "ignored after migration" repair).
+  if haos_guest_exec test -f "$package_file" >/dev/null 2>&1; then
+    haos_guest_exec rm -f "$package_file" >/dev/null 2>&1 || true
+    changed=true
+    echo "Removed obsolete YAML package $package_file"
+  fi
+
+  if config_text=$(haos_guest_exec cat "$config_file" 2>/dev/null); then
+    config_status=0
+    updated_config=$(printf '%s' "$config_text" | python3 -c '
 import re
 import sys
 
 text = sys.stdin.read()
-if not text.endswith("\n"):
+original = text
+text = re.sub(
+    r"\n?# BEGIN ha-proxmox-stack packages\n.*?# END ha-proxmox-stack packages\n?",
+    "\n",
+    text,
+    flags=re.DOTALL,
+)
+lines = text.splitlines(keepends=True)
+out = []
+i = 0
+while i < len(lines):
+    line = lines[i]
+    if re.match(r"^http:\s*(#.*)?$", line):
+        i += 1
+        while i < len(lines) and (
+            re.match(r"^\s*$", lines[i]) or re.match(r"^[ \t]", lines[i])
+        ):
+            i += 1
+        continue
+    out.append(line)
+    i += 1
+text = "".join(out)
+if not text.endswith("\n") and text:
     text += "\n"
-if re.search(r"include_dir_(named|merge_named)\s+packages\b", text):
+if text != original:
     sys.stdout.write(text)
     raise SystemExit(0)
-
-lines = text.splitlines(keepends=True)
-for index, line in enumerate(lines):
-    if re.match(r"^homeassistant:\s*(#.*)?$", line):
-        cursor = index + 1
-        while cursor < len(lines):
-            candidate = lines[cursor]
-            if re.match(r"^\s*$", candidate):
-                cursor += 1
-                continue
-            if not re.match(r"^[ \t]", candidate):
-                break
-            if re.match(r"^[ \t]+packages:\s*", candidate):
-                sys.stdout.write(text)
-                raise SystemExit(0)
-            cursor += 1
-        lines.insert(index + 1, "  packages: !include_dir_named packages\n")
-        sys.stdout.write("".join(lines))
-        raise SystemExit(0)
-
-marker_begin = "# BEGIN ha-proxmox-stack packages"
-marker_end = "# END ha-proxmox-stack packages"
-block = "\n".join(
-    [
-        marker_begin,
-        "homeassistant:",
-        "  packages: !include_dir_named packages",
-        marker_end,
-        "",
-    ]
-)
-if text and not text.endswith("\n\n"):
-    text += "\n"
-text += block
-sys.stdout.write(text)
-') || {
-    echo "Warning: could not merge packages include into configuration.yaml." >&2
-    return 0
-  }
-
-  if [[ $updated_config != "$config_text" ]]; then
-    haos_guest_write_file "$config_file" "$updated_config"
-    changed=true
-    echo "Enabled Home Assistant packages include for trusted_proxies."
+raise SystemExit(2)
+') || config_status=$?
+    if [[ $config_status -eq 0 ]]; then
+      haos_guest_write_file "$config_file" "$updated_config"
+      changed=true
+      echo "Removed ignored http: YAML from configuration.yaml"
+    fi
   fi
 
-  if [[ $changed == true ]]; then
-    if HAOS_GUEST_EXEC_TIMEOUT=120 haos_guest_exec ha core restart >/dev/null 2>&1 ||
-      HAOS_GUEST_EXEC_TIMEOUT=120 haos_guest_exec bash -c 'ha core restart' >/dev/null 2>&1; then
-      echo "Restarted Home Assistant Core to apply trusted_proxies."
-    else
-      echo "Warning: updated HAOS proxy config but could not restart Core automatically." >&2
-      echo "Restart Core from the HA UI or with: ha core restart" >&2
+  if HAOS_GUEST_EXEC_TIMEOUT=180 haos_guest_exec ha core start >/dev/null 2>&1 ||
+    HAOS_GUEST_EXEC_TIMEOUT=180 haos_guest_exec bash -c 'ha core start' >/dev/null 2>&1 ||
+    HAOS_GUEST_EXEC_TIMEOUT=180 haos_guest_exec ha core restart >/dev/null 2>&1 ||
+    HAOS_GUEST_EXEC_TIMEOUT=180 haos_guest_exec bash -c 'ha core restart' >/dev/null 2>&1; then
+    if [[ $changed == true ]]; then
+      echo "Started Home Assistant Core after HTTP proxy store update."
     fi
+  else
+    echo "Warning: could not start Home Assistant Core automatically; start it from the HA UI." >&2
   fi
 }
 
@@ -1155,10 +1261,10 @@ info_deployment() {
   else
     echo "No .env at $DATA_DIR/.env"
   fi
-  if [[ -f $DATA_DIR/homeassistant-http.yaml ]]; then
-    echo "HA proxy snippet: $DATA_DIR/homeassistant-http.yaml"
+  if [[ -f $DATA_DIR/homeassistant-http.md ]]; then
+    echo "HA proxy notes: $DATA_DIR/homeassistant-http.md"
   else
-    echo "HA proxy snippet: missing (run update to generate)"
+    echo "HA proxy notes: missing (run update to generate)"
   fi
   echo
 

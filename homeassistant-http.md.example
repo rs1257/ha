@@ -1,0 +1,20 @@
+# Home Assistant reverse-proxy settings
+
+Home Assistant 2026.8+ manages HTTP settings in the UI (and `.storage/http`),
+not via an `http:` block in `configuration.yaml`. Adding YAML `http:` only
+creates a repair issue and is ignored after migration.
+
+## Automated
+
+`./install.sh update` writes trusted proxies into HAOS `.storage/http` when the
+QEMU Guest Agent can exec inside the VM, removes obsolete YAML `http` packages,
+and restarts Core.
+
+## Manual fallback
+
+1. Open **Settings → System → Network → HTTP server**
+2. Enable **Trust X-Forwarded-For**
+3. Add trusted proxies:
+   - `SERVICES_LXC_IP/32` (services container LAN address / `LAN_BIND_IP`)
+   - `CADDY_DOCKER_SUBNET` (from `.env`, default `172.30.0.0/24`)
+4. Save, then confirm the settings after Core restarts (within 5 minutes)

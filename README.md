@@ -141,12 +141,13 @@ the default `homeassistant.local` value, or already points at the HAOS guest IP
 on port 80/8123, the installer probes the HAOS guest-agent IPv4 address and
 picks a URL that serves Home Assistant without bouncing to another port. A
 fully custom URL on a different host is left unchanged. When the HAOS QEMU
-Guest Agent can exec commands, the installer also writes
-`packages/ha_proxmox_stack.yaml` inside HAOS with `http.trusted_proxies` for
-the services LXC IP and Caddy Docker subnet, enables the `packages` include if
-needed, and restarts Home Assistant Core. A copy of the snippet is still stored
-at `/var/lib/ha-proxmox-stack/data/homeassistant-http.yaml` as a manual
-fallback.
+Guest Agent can exec commands, the installer updates Home Assistant's UI HTTP
+store (`.storage/http`) with `use_x_forwarded_for` and `trusted_proxies` for
+the services LXC IP and Caddy Docker subnet, removes any obsolete YAML `http:`
+package left by older installer versions, and restarts Core. Manual fallback
+notes are stored at `/var/lib/ha-proxmox-stack/data/homeassistant-http.md`.
+Do not put reverse-proxy settings in `configuration.yaml`; HA 2026.8+ ignores
+migrated YAML `http:` blocks and will stop supporting them in 2027.2.0.
 
 Uninstall backs up HAOS, removes the managed VM and LXC, and preserves the
 Docker service data and HAOS backup for a later reinstall:
@@ -209,12 +210,12 @@ or, after the DNS rewrite is active, at
 internet.
 
 After HAOS onboarding, add Whisper and Piper from the HAOS Apps store and add
-them as Wyoming integrations. Re-run `./install.sh update` once so the installer
-can push `trusted_proxies` into HAOS over the guest agent (required after first
-boot/onboarding when `configuration.yaml` first exists). If guest exec is
-unavailable, merge `/var/lib/ha-proxmox-stack/data/homeassistant-http.yaml`
-manually and restart Core. Create a long-lived Home Assistant token if the
-assistant API should use the read-only agent tools.
+them as Wyoming integrations. Re-run `./install.sh update` so the installer can
+write reverse-proxy trust into HAOS `.storage/http` over the guest agent. If
+guest exec is unavailable, set **Trust X-Forwarded-For** and trusted proxies
+under **Settings → System → Network** (see
+`/var/lib/ha-proxmox-stack/data/homeassistant-http.md`). Create a long-lived
+Home Assistant token if the assistant API should use the read-only agent tools.
 
 Caddy uses its internal certificate authority. Other devices will show
 certificate warnings or `ERR_SSL_PROTOCOL_ERROR` until they trust that CA.
