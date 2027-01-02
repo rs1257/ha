@@ -45,6 +45,15 @@ save_env_value() {
   mv -f "$temp_file" "$env_file"
 }
 
+# Docker Compose .env treats $foo as interpolation; PBKDF2 digests must use $$.
+compose_escape() {
+  printf '%s' "$1" | sed 's/\$/$$/g'
+}
+
+compose_unescape() {
+  printf '%s' "$1" | sed 's/\$\$/$/g'
+}
+
 pull_model() {
   local model attempt
   model=$(env_value OLLAMA_MODEL)
@@ -245,8 +254,10 @@ configure_authelia_oidc() {
       printf 'Missing OIDC_%s_CLIENT_SECRET after generate\n' "$key" >&2
       return 1
     fi
-    # Skip re-hash when digest already present (stable across updates).
-    if [[ -n $(env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST") ]]; then
+    existing=$(compose_unescape "$(env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST")")
+    # Valid Authelia pbkdf2 digest already present (and re-escape for Compose).
+    if [[ $existing == \$pbkdf2-sha512\$* ]]; then
+      save_env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST" "$(compose_escape "$existing")"
       continue
     fi
     digest=$(
@@ -254,16 +265,17 @@ configure_authelia_oidc() {
         'authelia crypto hash generate pbkdf2 --variant sha512 --password "$P"' |
         sed -n 's/^Digest: //p' | tail -n 1
     )
-    if [[ -z $digest ]]; then
+    if [[ -z $digest || $digest != \$pbkdf2-sha512\$* ]]; then
       printf 'Failed to hash OIDC client secret for %s\n' "$key" >&2
       return 1
     fi
-    save_env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST" "$digest"
+    save_env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST" "$(compose_escape "$digest")"
   done
 
   for key in OPENWEBUI BESZEL DOZZLE VAULTWARDEN; do
-    if [[ -z $(env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST") ]]; then
-      printf 'OIDC digest still empty for %s\n' "$key" >&2
+    existing=$(compose_unescape "$(env_value "AUTHELIA_OIDC_${key}_CLIENT_SECRET_DIGEST")")
+    if [[ $existing != \$pbkdf2-sha512\$* ]]; then
+      printf 'OIDC digest invalid for %s (Compose may have stripped \$)\n' "$key" >&2
       return 1
     fi
   done
