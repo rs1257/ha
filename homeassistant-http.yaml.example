@@ -1,6 +1,6 @@
-# Add this block to Home Assistant configuration.yaml, then restart Core.
-# Without it, Caddy's HTTPS reverse proxy gets HTTP redirects or 400s and the
-# UI shows "Unable to connect".
+# Written automatically into HAOS on install/update when the QEMU Guest Agent
+# can exec inside the VM (packages/ha_proxmox_stack.yaml). Keep this file as the
+# manual fallback if guest exec is unavailable.
 #
 # Replace SERVICES_LXC_IP with the services container LAN address (LAN_BIND_IP).
 # Replace CADDY_DOCKER_SUBNET with CADDY_NETWORK_SUBNET from .env.

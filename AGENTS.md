@@ -30,6 +30,19 @@ disabled by default.
 - LangSmith tracing can include prompts and tool results. Keep Docker tracing
   disabled by default and avoid sending sensitive data to traces.
 
+## Automation preference
+
+- Prefer automated, idempotent installer/runtime solutions over manual operator
+  steps whenever it is safe and reliable to do so.
+- Put repeatable setup in `install.sh`, Compose, Caddy, or package config—not
+  in one-off README instructions—when the host/guest APIs can do the work
+  (for example QEMU guest agent edits on HAOS, env probing, service restarts).
+- Keep a documented manual fallback only when automation is impossible
+  (missing guest agent, first-run onboarding credentials, client trust stores,
+  external DHCP/DNS UIs). Do not choose a manual process if automation fits.
+- When adding a new operational requirement, implement it in code first, then
+  document how the automation runs and what remains manual.
+
 ## Development
 
 - Use `mise` and `uv` for project tools and Python dependencies.

@@ -118,7 +118,12 @@ reinstalling:
 ```sh
 ./install.sh update
 ./install.sh status
+./install.sh info
 ```
+
+`./install.sh info` prints guest IDs, MAC/IP addresses, probed Home Assistant
+URL, safe `.env` settings (secrets only as set/empty), service URLs, backup
+paths, and Compose status.
 
 The update syncs deployment files into the LXC, pulls current images, rebuilds
 the assistant API image, and applies the Compose changes. HAOS itself is updated
@@ -135,9 +140,13 @@ On `./install.sh update`, if `HOME_ASSISTANT_DOCKER_URL` is unset, still has
 the default `homeassistant.local` value, or already points at the HAOS guest IP
 on port 80/8123, the installer probes the HAOS guest-agent IPv4 address and
 picks a URL that serves Home Assistant without bouncing to another port. A
-fully custom URL on a different host is left unchanged. The installer also
-writes `/var/lib/ha-proxmox-stack/data/homeassistant-http.yaml` with the
-`trusted_proxies` snippet for the services LXC IP.
+fully custom URL on a different host is left unchanged. When the HAOS QEMU
+Guest Agent can exec commands, the installer also writes
+`packages/ha_proxmox_stack.yaml` inside HAOS with `http.trusted_proxies` for
+the services LXC IP and Caddy Docker subnet, enables the `packages` include if
+needed, and restarts Home Assistant Core. A copy of the snippet is still stored
+at `/var/lib/ha-proxmox-stack/data/homeassistant-http.yaml` as a manual
+fallback.
 
 Uninstall backs up HAOS, removes the managed VM and LXC, and preserves the
 Docker service data and HAOS backup for a later reinstall:
@@ -200,39 +209,34 @@ or, after the DNS rewrite is active, at
 internet.
 
 After HAOS onboarding, add Whisper and Piper from the HAOS Apps store and add
-them as Wyoming integrations. Home Assistant must trust Caddy or the HTTPS
-route redirects to HTTP / returns 400 and the UI shows "Unable to connect".
-Merge the generated snippet from
-`/var/lib/ha-proxmox-stack/data/homeassistant-http.yaml` (also checked in as
-`homeassistant-http.yaml.example`) into Home Assistant `configuration.yaml`:
+them as Wyoming integrations. Re-run `./install.sh update` once so the installer
+can push `trusted_proxies` into HAOS over the guest agent (required after first
+boot/onboarding when `configuration.yaml` first exists). If guest exec is
+unavailable, merge `/var/lib/ha-proxmox-stack/data/homeassistant-http.yaml`
+manually and restart Core. Create a long-lived Home Assistant token if the
+assistant API should use the read-only agent tools.
 
-```yaml
-http:
-  use_x_forwarded_for: true
-  trusted_proxies:
-    - <SERVICES_LXC_IP>
-    - 172.30.0.0/24
-```
-
-Use the services LXC LAN IP for `<SERVICES_LXC_IP>` and the Compose
-`CADDY_NETWORK_SUBNET` value for the Docker subnet, then restart Home Assistant
-Core. Create a long-lived Home Assistant token if the assistant API should use
-the read-only agent tools.
-
-Caddy uses its internal certificate authority. Install its root certificate
-on each client device to avoid browser certificate warnings; the installer
-does not modify client trust stores. Keep the CA data in the persistent data
-directory private and backed up securely. Do not forward dashboard ports to
-the internet; use a VPN for remote access.
+Caddy uses its internal certificate authority. Other devices will show
+certificate warnings or `ERR_SSL_PROTOCOL_ERROR` until they trust that CA.
+Always open services by hostname (`https://homeassistant.homelab.home.arpa`),
+not by IP. The installer does not modify client trust stores. Keep the CA data
+in the persistent data directory private and backed up securely. Do not
+forward dashboard ports to the internet; use a VPN for remote access.
 
 To export the Caddy root certificate for client devices:
 
 ```sh
+./install.sh info   # note services CT ID
 pct exec <services-ct-id> -- docker cp \
   caddy:/data/caddy/pki/authorities/local/root.crt \
   /srv/ha-data/caddy-root.crt
+# then copy /var/lib/ha-proxmox-stack/data/caddy-root.crt off the Proxmox host
 ```
 
+Install `caddy-root.crt` as a trusted root CA on each phone/PC (Android: install
+as CA certificate; iOS: install profile then enable full trust; Windows: Trusted
+Root Certification Authorities; macOS: Keychain Access → System → Always Trust).
+Clear the browser/app TLS cache or retry after installing.
 AdGuard DNS rewrites and selecting its address in Google WiFi are one-time
 manual network steps; the installer cannot change Google Home settings. Caddy
 certificate trust on client devices also remains a manual step.

@@ -679,10 +679,189 @@ PY
   chown 100000:100000 "$DATA_DIR/homeassistant-http.yaml"
   echo "Wrote Home Assistant proxy snippet to $DATA_DIR/homeassistant-http.yaml"
 
+  configure_haos_trusted_proxies "$ip_address" "$caddy_network_subnet"
+
   pct exec "$SERVICES_CT_ID" -- install -d -o 1000 -g 1000 \
     /srv/ha-data/n8n-data \
     /srv/ha-data/obsidian-data/config \
     /srv/ha-data/obsidian-data/vaults
+}
+
+# Run a command inside HAOS via QEMU Guest Agent. Prints stdout. Returns guest exit code.
+haos_guest_exec() {
+  local timeout=${HAOS_GUEST_EXEC_TIMEOUT:-60}
+  python3 - "$HA_VM_ID" "$timeout" "$@" <<'PY'
+import base64
+import json
+import subprocess
+import sys
+
+vmid, timeout, *command = sys.argv[1:]
+completed = subprocess.run(
+    ["qm", "guest", "exec", vmid, "--timeout", timeout, "--", *command],
+    check=False,
+    capture_output=True,
+    text=True,
+)
+if completed.returncode != 0:
+    sys.stderr.write(completed.stderr or completed.stdout or "qm guest exec failed\n")
+    raise SystemExit(completed.returncode)
+try:
+    payload = json.loads(completed.stdout)
+except json.JSONDecodeError as exc:
+    sys.stderr.write(f"Could not parse qm guest exec output: {exc}\n")
+    raise SystemExit(1) from exc
+
+err = payload.get("err-data") or ""
+if payload.get("err-data-encoding") == "base64":
+    err = base64.b64decode(err).decode("utf-8", "replace")
+out = payload.get("out-data") or ""
+if payload.get("out-data-encoding") == "base64":
+    out = base64.b64decode(out).decode("utf-8", "replace")
+if err:
+    sys.stderr.write(err)
+if not payload.get("exited", True):
+    sys.stderr.write("Home Assistant OS guest command did not exit in time.\n")
+    raise SystemExit(1)
+exitcode = int(payload.get("exitcode", 1))
+sys.stdout.write(out)
+raise SystemExit(exitcode)
+PY
+}
+
+# Write a small text file inside HAOS using base64 over guest exec argv.
+haos_guest_write_file() {
+  local remote_path=$1
+  local content=$2
+  local b64
+  b64=$(printf '%s' "$content" | base64 -w0)
+  haos_guest_exec bash -c \
+    "printf '%s' '$b64' | base64 -d >'${remote_path}.new' && mv -f '${remote_path}.new' '${remote_path}'" \
+    >/dev/null
+}
+
+# Idempotently configure HAOS http.trusted_proxies so Caddy can send X-Forwarded-For.
+configure_haos_trusted_proxies() {
+  local services_ip=$1
+  local caddy_subnet=$2
+  local config_dir package_file config_file current_package desired_package
+  local config_text updated_config changed=false
+
+  [[ -n $HA_VM_ID ]] || return 0
+  if ! is_vm_running "$HA_VM_ID"; then
+    echo "Warning: HAOS VM is not running; skip automatic trusted_proxies configuration." >&2
+    return 0
+  fi
+  if ! haos_guest_exec true >/dev/null 2>&1; then
+    echo "Warning: HAOS QEMU Guest Agent exec is unavailable; leave $DATA_DIR/homeassistant-http.yaml for manual merge." >&2
+    return 0
+  fi
+
+  config_dir=""
+  for candidate in \
+    /mnt/data/supervisor/homeassistant \
+    /config; do
+    if haos_guest_exec test -f "$candidate/configuration.yaml" >/dev/null 2>&1; then
+      config_dir=$candidate
+      break
+    fi
+  done
+  if [[ -z $config_dir ]]; then
+    echo "Warning: could not find Home Assistant configuration.yaml in the HAOS VM yet." >&2
+    echo "Finish HAOS onboarding, then re-run ./install.sh update." >&2
+    return 0
+  fi
+
+  package_file="$config_dir/packages/ha_proxmox_stack.yaml"
+  config_file="$config_dir/configuration.yaml"
+  desired_package=$(printf '%s\n' \
+    '# Managed by ha-proxmox-stack install.sh. Do not edit.' \
+    'http:' \
+    '  use_x_forwarded_for: true' \
+    '  trusted_proxies:' \
+    "    - $services_ip" \
+    "    - $caddy_subnet" \
+    '')
+
+  current_package=$(haos_guest_exec cat "$package_file" 2>/dev/null || true)
+  if [[ $current_package != "$desired_package" ]]; then
+    haos_guest_exec mkdir -p "$config_dir/packages" >/dev/null
+    haos_guest_write_file "$package_file" "$desired_package"
+    changed=true
+    echo "Updated HAOS package $package_file"
+  else
+    echo "HAOS trusted_proxies package already up to date."
+  fi
+
+  config_text=$(haos_guest_exec cat "$config_file") || {
+    echo "Warning: could not read $config_file; skip packages include." >&2
+    return 0
+  }
+  updated_config=$(printf '%s' "$config_text" | python3 -c '
+import re
+import sys
+
+text = sys.stdin.read()
+if not text.endswith("\n"):
+    text += "\n"
+if re.search(r"include_dir_(named|merge_named)\s+packages\b", text):
+    sys.stdout.write(text)
+    raise SystemExit(0)
+
+lines = text.splitlines(keepends=True)
+for index, line in enumerate(lines):
+    if re.match(r"^homeassistant:\s*(#.*)?$", line):
+        cursor = index + 1
+        while cursor < len(lines):
+            candidate = lines[cursor]
+            if re.match(r"^\s*$", candidate):
+                cursor += 1
+                continue
+            if not re.match(r"^[ \t]", candidate):
+                break
+            if re.match(r"^[ \t]+packages:\s*", candidate):
+                sys.stdout.write(text)
+                raise SystemExit(0)
+            cursor += 1
+        lines.insert(index + 1, "  packages: !include_dir_named packages\n")
+        sys.stdout.write("".join(lines))
+        raise SystemExit(0)
+
+marker_begin = "# BEGIN ha-proxmox-stack packages"
+marker_end = "# END ha-proxmox-stack packages"
+block = "\n".join(
+    [
+        marker_begin,
+        "homeassistant:",
+        "  packages: !include_dir_named packages",
+        marker_end,
+        "",
+    ]
+)
+if text and not text.endswith("\n\n"):
+    text += "\n"
+text += block
+sys.stdout.write(text)
+') || {
+    echo "Warning: could not merge packages include into configuration.yaml." >&2
+    return 0
+  }
+
+  if [[ $updated_config != "$config_text" ]]; then
+    haos_guest_write_file "$config_file" "$updated_config"
+    changed=true
+    echo "Enabled Home Assistant packages include for trusted_proxies."
+  fi
+
+  if [[ $changed == true ]]; then
+    if HAOS_GUEST_EXEC_TIMEOUT=120 haos_guest_exec ha core restart >/dev/null 2>&1 ||
+      HAOS_GUEST_EXEC_TIMEOUT=120 haos_guest_exec bash -c 'ha core restart' >/dev/null 2>&1; then
+      echo "Restarted Home Assistant Core to apply trusted_proxies."
+    else
+      echo "Warning: updated HAOS proxy config but could not restart Core automatically." >&2
+      echo "Restart Core from the HA UI or with: ha core restart" >&2
+    fi
+  fi
 }
 
 wait_for_lxc() {
@@ -836,13 +1015,193 @@ status_deployment() {
   fi
 }
 
+env_file_value() {
+  local key=$1
+  [[ -f $DATA_DIR/.env ]] || return 0
+  sed -n "s/^${key}=//p" "$DATA_DIR/.env" | tail -n 1
+}
+
+print_secret_status() {
+  local key=$1
+  local value
+  value=$(env_file_value "$key")
+  if [[ -n $value ]]; then
+    printf '%s: set (%s chars)\n' "$key" "${#value}"
+  else
+    printf '%s: empty\n' "$key"
+  fi
+}
+
+guest_mac_from_qm() {
+  local config
+  config=$(qm config "$1" 2>/dev/null) || return 1
+  sed -n 's/^net0: [^=]*=\([^,]*\).*/\1/p' <<<"$config" | tr '[:upper:]' '[:lower:]'
+}
+
+guest_mac_from_pct() {
+  local config
+  config=$(pct config "$1" 2>/dev/null) || return 1
+  sed -n 's/^net0: //p' <<<"$config" | sed -n 's/.*hwaddr=\([^,]*\).*/\1/p' | tr '[:upper:]' '[:lower:]'
+}
+
+info_deployment() {
+  local ha_status lxc_status ha_mac_live lxc_mac_live ha_ip services_address
+  local ha_url lan_domain lan_bind_ip caddy_subnet home_assistant_url
+  local agent_config backup_count latest_backup
+
+  require_proxmox
+  if [[ ! -f $STATE_FILE ]]; then
+    fail "No installation state found at $STATE_FILE. Run install first."
+  fi
+  load_state
+  load_haos_vm_mac
+  load_services_ct_mac
+
+  ha_status="missing"
+  if qm status "$HA_VM_ID" >/dev/null 2>&1; then
+    ha_status=$(qm status "$HA_VM_ID" 2>/dev/null | awk '{print $2}')
+  fi
+  lxc_status="missing"
+  if [[ -n $SERVICES_CT_ID ]] && pct status "$SERVICES_CT_ID" >/dev/null 2>&1; then
+    lxc_status=$(pct status "$SERVICES_CT_ID" 2>/dev/null | awk '{print $2}')
+  fi
+
+  ha_mac_live=$(guest_mac_from_qm "$HA_VM_ID" 2>/dev/null || true)
+  lxc_mac_live=$(guest_mac_from_pct "$SERVICES_CT_ID" 2>/dev/null || true)
+  ha_ip=""
+  if is_vm_running "$HA_VM_ID"; then
+    ha_ip=$(haos_ipv4 2>/dev/null || true)
+  fi
+  services_address=""
+  if [[ -n $SERVICES_CT_ID ]] && is_lxc_running "$SERVICES_CT_ID"; then
+    services_address=$(services_ip 2>/dev/null || true)
+  fi
+  ha_url=""
+  if [[ -n $ha_ip ]]; then
+    ha_url=$(home_assistant_url_for_ip "$ha_ip" 2>/dev/null || printf 'http://%s:8123' "$ha_ip")
+  fi
+  agent_config=$(qm config "$HA_VM_ID" 2>/dev/null | sed -n 's/^agent: //p' || true)
+
+  lan_domain=$(env_file_value LAN_DOMAIN)
+  lan_domain=${lan_domain:-homelab.home.arpa}
+  lan_bind_ip=$(env_file_value LAN_BIND_IP)
+  lan_bind_ip=${lan_bind_ip:-$services_address}
+  caddy_subnet=$(env_file_value CADDY_NETWORK_SUBNET)
+  caddy_subnet=${caddy_subnet:-172.30.0.0/24}
+  home_assistant_url=$(env_file_value HOME_ASSISTANT_DOCKER_URL)
+
+  backup_count=0
+  latest_backup=""
+  if [[ -d $BACKUP_DIR ]]; then
+    backup_count=$(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'vzdump-qemu-*.vma.zst' 2>/dev/null | wc -l | tr -d ' ')
+    latest_backup=$(latest_haos_backup || true)
+  fi
+
+  echo "=== Proxmox stack ==="
+  echo "State file: $STATE_FILE"
+  echo "Persistent root: $PERSIST_ROOT"
+  echo "Application data: $DATA_DIR"
+  echo "HAOS backups: $BACKUP_DIR"
+  echo "Bridge: ${PVE_BRIDGE:-unknown}"
+  echo "VM storage: ${PVE_STORAGE:-unknown}"
+  echo "Template storage: ${PVE_TEMPLATE_STORAGE:-unknown}"
+  echo
+
+  echo "=== Home Assistant OS VM ==="
+  echo "VM ID: $HA_VM_ID"
+  echo "Status: $ha_status"
+  echo "MAC (saved): ${HA_VM_MAC:-unset}"
+  echo "MAC (live): ${ha_mac_live:-unavailable}"
+  echo "IPv4 (guest agent): ${ha_ip:-unavailable}"
+  echo "Probed HA URL: ${ha_url:-unavailable}"
+  echo "QEMU guest agent config: ${agent_config:-disabled/unknown}"
+  if [[ -n $ha_ip ]]; then
+    echo "Direct HA UI: $ha_url/"
+    echo "Supervisor UI: http://$ha_ip:4357/"
+  fi
+  echo
+
+  echo "=== Services LXC ==="
+  echo "CT ID: ${SERVICES_CT_ID:-unset}"
+  echo "Status: $lxc_status"
+  echo "MAC (saved): ${SERVICES_CT_MAC:-unset}"
+  echo "MAC (live): ${lxc_mac_live:-unavailable}"
+  echo "IPv4: ${services_address:-unavailable}"
+  if [[ -n $services_address ]]; then
+    echo "AdGuard setup: http://$services_address:3000/"
+    echo "AdGuard admin: http://$services_address:3001/"
+  fi
+  echo
+
+  echo "=== Compose / proxy env ==="
+  if [[ -f $DATA_DIR/.env ]]; then
+    echo "LAN_BIND_IP: ${lan_bind_ip:-unset}"
+    echo "LAN_DOMAIN: $lan_domain"
+    echo "HOME_ASSISTANT_DOCKER_URL: ${home_assistant_url:-unset}"
+    echo "CADDY_NETWORK_SUBNET: $caddy_subnet"
+    echo "CADDY_NETWORK_IP: $(env_file_value CADDY_NETWORK_IP)"
+    echo "CADDY_NETWORK_IP_RANGE: $(env_file_value CADDY_NETWORK_IP_RANGE)"
+    echo "HOMEPAGE_ALLOWED_HOSTS: $(env_file_value HOMEPAGE_ALLOWED_HOSTS)"
+    echo "DATA_ROOT: $(env_file_value DATA_ROOT)"
+    echo "OLLAMA_MODEL: $(env_file_value OLLAMA_MODEL)"
+    echo "NTFY_BASE_URL: $(env_file_value NTFY_BASE_URL)"
+    echo "TELEGRAM_AUTO_SEND: $(env_file_value TELEGRAM_AUTO_SEND)"
+    print_secret_status HOME_ASSISTANT_TOKEN
+    print_secret_status LANGSMITH_API_KEY
+    print_secret_status TELEGRAM_BOT_TOKEN
+    print_secret_status TELEGRAM_CHAT_ID
+    print_secret_status OBSIDIAN_PASSWORD
+    print_secret_status DOZZLE_ADMIN_PASSWORD
+  else
+    echo "No .env at $DATA_DIR/.env"
+  fi
+  if [[ -f $DATA_DIR/homeassistant-http.yaml ]]; then
+    echo "HA proxy snippet: $DATA_DIR/homeassistant-http.yaml"
+  else
+    echo "HA proxy snippet: missing (run update to generate)"
+  fi
+  echo
+
+  echo "=== Service URLs ==="
+  echo "Homepage: https://$lan_domain/  https://homepage.$lan_domain/"
+  echo "Home Assistant: https://homeassistant.$lan_domain/"
+  echo "n8n: https://n8n.$lan_domain/"
+  echo "Obsidian: https://obsidian.$lan_domain/"
+  echo "ntfy: https://ntfy.$lan_domain/"
+  echo "Dozzle: https://dozzle.$lan_domain/"
+  echo "AdGuard DNS UI: https://dns.$lan_domain/"
+  if [[ -n $services_address ]]; then
+    echo "Assistant API (LXC localhost only): http://127.0.0.1:8000/docs"
+    echo "Ollama (LXC localhost only): http://127.0.0.1:11434/"
+  fi
+  echo
+
+  echo "=== Backups ==="
+  echo "HAOS backup count: $backup_count"
+  if [[ -n $latest_backup ]]; then
+    echo "Latest HAOS backup: $latest_backup"
+  else
+    echo "Latest HAOS backup: none"
+  fi
+  echo
+
+  if [[ -n $SERVICES_CT_ID ]] && is_lxc_running "$SERVICES_CT_ID"; then
+    echo "=== Docker Compose ==="
+    pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh status || true
+  else
+    echo "=== Docker Compose ==="
+    echo "Services LXC is not running; skip compose status."
+  fi
+}
+
 case "$ACTION" in
 install) install_or_update ;;
 update) update_deployment ;;
 uninstall) uninstall_deployment ;;
 status) status_deployment ;;
+info) info_deployment ;;
 *)
-  echo "Usage: $0 {install|update|status|uninstall [--yes]}" >&2
+  echo "Usage: $0 {install|update|status|info|uninstall [--yes]}" >&2
   exit 2
   ;;
 esac
