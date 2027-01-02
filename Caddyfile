@@ -1,8 +1,8 @@
 {
 	local_certs
-	# h1 only: HTTP/2 + flaky backends was showing up as browser connection resets.
+	# h1 + h2. h3 left off (no 443/udp; local CA + QUIC was a reset footgun).
 	servers {
-		protocols h1
+		protocols h1 h2
 	}
 }
 
