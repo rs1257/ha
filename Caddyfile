@@ -17,7 +17,9 @@ auth.{$LAN_DOMAIN} {
 	reverse_proxy authelia:9091
 }
 
-{$LAN_DOMAIN}, homepage.{$LAN_DOMAIN} {
+# Homepage on DNS names and the LAN IP (IP must not redirect to hostname —
+# clients that only reach the stack by IP would break otherwise).
+{$LAN_DOMAIN}, homepage.{$LAN_DOMAIN}, {$LAN_BIND_IP} {
 	import tls_site
 	reverse_proxy homepage:3000
 }
@@ -76,8 +78,4 @@ uptime.{$LAN_DOMAIN} {
 vaultwarden.{$LAN_DOMAIN} {
 	import tls_site
 	reverse_proxy vaultwarden:80
-}
-
-http://{$LAN_BIND_IP} {
-	redir https://homepage.{$LAN_DOMAIN}{uri} 302
 }

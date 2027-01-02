@@ -65,6 +65,7 @@ services:
     image: ghcr.io/gethomepage/homepage:v2.11.0
     container_name: homepage
     environment:
+      # Include LAN IP + homepage host; * allows any Host if set in .env.
       HOMEPAGE_ALLOWED_HOSTS: "${HOMEPAGE_ALLOWED_HOSTS:-homelab.home.arpa,homepage.homelab.home.arpa}"
       HOMEPAGE_VAR_LAN_DOMAIN: "${LAN_DOMAIN:-homelab.home.arpa}"
       HOMEPAGE_VAR_HA_MONITOR: "${HOME_ASSISTANT_DOCKER_URL:-http://homeassistant.local:8123}"

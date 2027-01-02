@@ -293,8 +293,13 @@ diagnose_tls() {
   fi
   printf '\nCA file: %s (%s)\n' "$ca" "$([[ -f $ca ]] && echo present || echo MISSING)"
 
+  printf '\nDNS from this LXC:\n'
+  getent hosts "homepage.$domain" 2>/dev/null || printf 'homepage.%s: NOT RESOLVED\n' "$domain"
+  getent hosts "$bind_ip" 2>/dev/null || true
+
   for host in \
     "homepage.$domain" \
+    "$bind_ip" \
     "auth.$domain" \
     "openwebui.$domain" \
     "vaultwarden.$domain" \
@@ -306,14 +311,21 @@ diagnose_tls() {
     if echo | openssl s_client -connect "${bind_ip}:443" -servername "$host" -tls1_2 2>/dev/null |
       openssl x509 -noout -subject -issuer -dates 2>/dev/null; then
       printf 'TLS handshake: OK\n'
+      code=$(
+        curl -sk --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' \
+          -H "Host: $host" "https://${bind_ip}/" 2>/dev/null || echo err
+      )
+      printf 'HTTP via SNI/Host %s: %s\n' "$host" "$code"
     else
       printf 'TLS handshake: FAILED (no cert for this name — Caddyfile likely stale)\n'
     fi
   done
 
-  printf '\nIf openwebui is NO in the Caddyfile above, run ./install.sh update from the\n'
-  printf 'git checkout that contains the new hosts, then re-run diagnose-tls.\n'
-  printf 'If handshake is OK but browsers fail: install %s as a trusted root CA.\n' "$ca"
+  printf '\nClient checklist if TLS OK here but browser fails on homepage.%s:\n' "$domain"
+  printf '  1) nslookup homepage.%s  → must be %s (AdGuard wildcard)\n' "$domain" "$bind_ip"
+  printf '  2) Install %s as trusted root CA\n' "$ca"
+  printf '  3) Use https://homepage.%s not http://\n' "$domain"
+  printf '  4) HOMEPAGE_ALLOWED_HOSTS must include homepage.%s and %s\n' "$domain" "$bind_ip"
 }
 
 compose_profiles=()
