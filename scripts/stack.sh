@@ -492,24 +492,33 @@ PY
 
 compose_profiles=()
 if [[ -n $(env_value TAILSCALE_AUTHKEY) ]]; then
-  compose_profiles=(--profile tailscale)
+  compose_profiles+=(--profile tailscale)
+fi
+if [[ -n $(env_value BESZEL_AGENT_TOKEN) && -n $(env_value BESZEL_AGENT_KEY) ]]; then
+  compose_profiles+=(--profile beszel-agent)
+fi
+if [[ -n $(env_value DIUN_NTFY_TOKEN) ]]; then
+  compose_profiles+=(--profile diun)
 fi
 
 recover_core() {
   # Restore the proxy path without depending on Authelia/OIDC health.
-  printf 'Force-recreating Homepage + Caddy (Authelia optional for core pages)...\n'
-  docker compose up -d --force-recreate --no-deps homepage caddy
+  printf 'Stopping crash-loop optional services and recreating proxy path...\n'
+  docker compose stop beszel-agent diun 2>/dev/null || true
+  docker compose rm -f beszel-agent diun 2>/dev/null || true
+  docker compose up -d --no-deps homepage ntfy caddy
+  sleep 1
+  docker compose up -d --force-recreate --no-deps caddy
   sleep 2
-  printf '\nAuthelia status (OIDC only; must not block Homepage):\n'
+  printf '\nCaddy logs:\n'
+  docker compose logs caddy --tail 20 2>/dev/null || true
+  printf '\nAuthelia (OIDC only):\n'
   docker compose ps authelia 2>/dev/null || true
-  docker compose logs authelia --tail 30 2>/dev/null || true
-  printf '\nHost memory:\n'
-  free -h 2>/dev/null || true
   printf '\nCompose ps:\n'
   docker compose ps 2>/dev/null || true
-  printf '\nInternal backend probes:\n'
-  docker compose exec -T homepage wget -qSO- http://127.0.0.1:3000/ 2>&1 | head -15 || true
-  docker compose exec -T caddy wget -qSO- http://homepage:3000/ 2>&1 | head -15 || true
+  printf '\nInternal probes:\n'
+  docker compose exec -T homepage wget -qSO- http://127.0.0.1:3000/ 2>&1 | head -10 || true
+  docker compose exec -T caddy wget -qSO- http://homepage:3000/ 2>&1 | head -10 || true
   printf '\n'
   diagnose_tls
 }
@@ -527,12 +536,28 @@ install | update)
   fi
   docker compose "${compose_profiles[@]}" up -d --build --remove-orphans
   configure_diun_ntfy
-  docker compose "${compose_profiles[@]}" up -d diun
+  # Recompute profiles after diun token may have been created.
+  compose_profiles=()
+  if [[ -n $(env_value TAILSCALE_AUTHKEY) ]]; then
+    compose_profiles+=(--profile tailscale)
+  fi
+  if [[ -n $(env_value BESZEL_AGENT_TOKEN) && -n $(env_value BESZEL_AGENT_KEY) ]]; then
+    compose_profiles+=(--profile beszel-agent)
+  fi
+  if [[ -n $(env_value DIUN_NTFY_TOKEN) ]]; then
+    compose_profiles+=(--profile diun)
+  fi
+  if [[ -n $(env_value DIUN_NTFY_TOKEN) ]]; then
+    docker compose "${compose_profiles[@]}" up -d diun
+  else
+    printf 'Diun profile idle (no DIUN_NTFY_TOKEN yet).\n'
+  fi
   reload_caddy
   export_caddy_root_cert
-  if [[ ${#compose_profiles[@]} -eq 0 ]]; then
-    printf 'Tailscale profile idle (set TAILSCALE_AUTHKEY in .env to enable).\n'
-  fi
+  printf 'Optional profiles: tailscale=%s beszel-agent=%s diun=%s\n' \
+    "$([[ -n $(env_value TAILSCALE_AUTHKEY) ]] && echo on || echo off)" \
+    "$([[ -n $(env_value BESZEL_AGENT_TOKEN) && -n $(env_value BESZEL_AGENT_KEY) ]] && echo on || echo off)" \
+    "$([[ -n $(env_value DIUN_NTFY_TOKEN) ]] && echo on || echo off)"
   domain=$(env_value LAN_DOMAIN)
   domain=${domain:-homelab.home.arpa}
   printf 'OIDC ready: openwebui, dozzle, vaultwarden (auto); beszel (finish in UI).\n'

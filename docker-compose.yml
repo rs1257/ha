@@ -83,12 +83,13 @@ services:
       - "${DATA_ROOT:-.}/obsidian-data/config:/config"
       - "${DATA_ROOT:-.}/obsidian-data/vaults:/vaults"
     shm_size: "1gb"
+    # selkies/obsidian often returns non-2xx on / without a session — check process.
     healthcheck:
       <<: *health_http
       test:
         [
           "CMD-SHELL",
-          "curl -fsS -o /dev/null http://127.0.0.1:3000/ || exit 1",
+          "pgrep -f '/usr/bin/obsidian|/usr/bin/openbox|selkies' >/dev/null || exit 1",
         ]
       start_period: 90s
     restart: unless-stopped
@@ -173,12 +174,13 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - "${DATA_ROOT:-.}/dozzle-data:/data"
+    # OIDC redirects / away from 200 — treat any HTTP response as up.
     healthcheck:
       <<: *health_http
       test:
         [
           "CMD-SHELL",
-          "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1",
+          "wget -q -S -O /dev/null http://127.0.0.1:8080/ 2>&1 | grep -q 'HTTP/' || exit 1",
         ]
       start_period: 20s
     restart: unless-stopped
@@ -205,6 +207,8 @@ services:
   beszel-agent:
     image: henrygd/beszel-agent:0.22.0
     container_name: beszel-agent
+    # Only start when hub token/key exist (avoids restart loops).
+    profiles: ["beszel-agent"]
     depends_on:
       - beszel
     environment:
@@ -216,16 +220,6 @@ services:
       - "${DATA_ROOT:-.}/beszel-agent-data:/var/lib/beszel-agent"
       - "${DATA_ROOT:-.}/beszel-socket:/beszel_socket"
       - /var/run/docker.sock:/var/run/docker.sock:ro
-    # healthcheck disabled until TOKEN/KEY create the socket
-    # healthcheck:
-    #   <<: *health_http
-    #   test:
-    #     [
-    #       "CMD-SHELL",
-    #       "test -S /beszel_socket/beszel.sock || exit 1",
-    #     ]
-    #   start_period: 30s
-    #   interval: 30s
     restart: unless-stopped
 
   open-webui:
@@ -363,6 +357,8 @@ services:
     image: crazymax/diun:4.34.0
     container_name: diun
     command: serve
+    # Only when ntfy token exists (avoids restart loops on empty DIUN_NTFY_TOKEN).
+    profiles: ["diun"]
     depends_on:
       ntfy:
         condition: service_healthy

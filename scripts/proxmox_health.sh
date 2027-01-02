@@ -38,18 +38,17 @@ ensure_ha_resources() {
 
   cfg=$(ha-manager config 2>/dev/null || true)
 
+  # Only register once. Do not ha-manager set on every timer tick — that can
+  # flap CRM state and restart guests (browser connection resets).
   if [[ -n $HA_VM_ID ]] && qm status "$HA_VM_ID" >/dev/null 2>&1; then
     sid="vm:${HA_VM_ID}"
-    if ! grep -qE "^${sid//:/\\:}[[:space:]]*$|^${sid}:" <<<"$cfg" &&
-      ! grep -qF "$sid" <<<"$cfg"; then
+    if ! grep -qF "$sid" <<<"$cfg"; then
       ha-manager add "$sid" \
         --group "$HA_GROUP" \
         --state started \
-        --max_restart 3 \
+        --max_restart 1 \
         --max_relocate 0 2>/dev/null ||
         printf 'Note: could not HA-add %s (may already exist).\n' "$sid" >&2
-    else
-      ha-manager set "$sid" --state started --group "$HA_GROUP" 2>/dev/null || true
     fi
   fi
 
@@ -59,11 +58,9 @@ ensure_ha_resources() {
       ha-manager add "$sid" \
         --group "$HA_GROUP" \
         --state started \
-        --max_restart 3 \
+        --max_restart 1 \
         --max_relocate 0 2>/dev/null ||
         printf 'Note: could not HA-add %s (may already exist).\n' "$sid" >&2
-    else
-      ha-manager set "$sid" --state started --group "$HA_GROUP" 2>/dev/null || true
     fi
   fi
 }
