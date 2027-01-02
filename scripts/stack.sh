@@ -217,9 +217,8 @@ configure_diun_ntfy() {
 }
 
 reload_caddy() {
-  # Caddyfile is bind-mounted. `caddy reload` is a no-op when the in-container
-  # file never changed (stale /opt/ha). Always recreate so the current bind
-  # mount is attached, then reload from that file.
+  # Caddyfile is bind-mounted. Always recreate so the current bind mount is
+  # attached. Start Authelia first when SSO gate is enabled.
   local hosts
   if [[ ! -f $PROJECT_DIR/Caddyfile ]]; then
     printf 'Missing %s/Caddyfile\n' "$PROJECT_DIR" >&2
@@ -229,6 +228,16 @@ reload_caddy() {
   printf 'Caddyfile hosts: %s\n' "${hosts:-none}"
   if ! grep -q 'openwebui' "$PROJECT_DIR/Caddyfile"; then
     printf 'WARNING: %s/Caddyfile has no openwebui site — sync the git tree before update.\n' "$PROJECT_DIR" >&2
+  fi
+  if grep -q 'forward_auth' "$PROJECT_DIR/Caddyfile"; then
+    docker compose up -d --no-deps authelia >/dev/null
+    # Wait briefly for authz port.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if docker compose exec -T authelia wget -q -O /dev/null http://127.0.0.1:9091/ 2>/dev/null; then
+        break
+      fi
+      sleep 1
+    done
   fi
   docker compose up -d --force-recreate --no-deps caddy
   sleep 2

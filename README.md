@@ -306,12 +306,14 @@ generates `VAULTWARDEN_ADMIN_TOKEN` for `/admin`. Signups stay enabled until
 you create your account; then set `VAULTWARDEN_SIGNUPS_ALLOWED=false` in `.env`
 and run `./install.sh update`.
 
-Authelia is available at `https://auth.homelab.home.arpa` (portal only).
-Caddy **does not** run `forward_auth` in front of other apps by default — that
-gate caused widespread timeouts/connection resets when Authelia or the authz
-path misbehaved. App logins remain each service’s own auth (Obsidian, Dozzle,
-Open WebUI, etc.). The installer still generates Authelia secrets and
-`AUTHELIA_PASSWORD` for the portal if you enable OIDC/forward-auth later.
+Authelia SSO is at `https://auth.homelab.home.arpa`. Caddy `forward_auth`
+protects Homepage (including LAN IP), n8n, Obsidian, Dozzle, AdGuard UI,
+Beszel, Open WebUI, and Uptime Kuma. Static assets skip the gate so pages stay
+fast; authz uses short timeouts so a down Authelia fails quickly instead of
+hanging. **Not gated:** Home Assistant, Vaultwarden, and ntfy (apps/API
+clients). Forward-auth is a gate in front of apps — many still show their own
+login unless you also configure OIDC. Login: `admin` /
+`AUTHELIA_PASSWORD` in the persistent `.env` (printed on first generate).
 
 Tailscale runs in the services LXC. Create a reusable auth key in the
 Tailscale admin console, set `TAILSCALE_AUTHKEY` in the persistent `.env`, and
