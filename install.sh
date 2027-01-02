@@ -622,16 +622,14 @@ lan_domain = next(
     ),
     "homelab.home.arpa",
 ) or "homelab.home.arpa"
-if "*" not in homepage_allowed_hosts:
-    for host in (lan_domain, f"homepage.{lan_domain}", lan_ip):
-        if host and host not in homepage_allowed_hosts:
-            homepage_allowed_hosts.append(host)
+    # Always allow any Host on this single-user LAN (avoids Homepage 400 → resets).
+    homepage_allowed_hosts = ["*"]
 
-values = {
-    "DATA_ROOT": "/srv/ha-data",
-    "LAN_BIND_IP": lan_ip,
-    "HOMEPAGE_ALLOWED_HOSTS": ",".join(homepage_allowed_hosts),
-}
+    values = {
+        "DATA_ROOT": "/srv/ha-data",
+        "LAN_BIND_IP": lan_ip,
+        "HOMEPAGE_ALLOWED_HOSTS": "*",
+    }
 if home_assistant_url:
     values["HOME_ASSISTANT_DOCKER_URL"] = home_assistant_url
     # Hostname/IP only for Homepage ICMP ping (strip URL scheme/path/port).

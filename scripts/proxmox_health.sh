@@ -19,9 +19,29 @@ SERVICES_CT_ID=${SERVICES_CT_ID:-}
 
 install -d -m 0755 "$HEALTH_DIR"
 
-# Summary "HA State" comes from pve-ha-manager, not Notes.
+# Summary "HA State" comes from pve-ha-manager. Opt-in only: single-node HA
+# restarts have caused full guest bounces / browser connection resets.
 ensure_ha_resources() {
-  local node cfg sid
+  local node cfg sid enable
+  enable=${ENABLE_PROXMOX_HA:-false}
+  if [[ -f $PERSIST_ROOT/data/.env ]]; then
+    enable=$(sed -n 's/^ENABLE_PROXMOX_HA=//p' "$PERSIST_ROOT/data/.env" | tail -n1)
+    enable=${enable:-false}
+  fi
+  if [[ $enable != true && $enable != 1 ]]; then
+    # Remove prior managed resources so HA State stops restarting guests.
+    if command -v ha-manager >/dev/null 2>&1; then
+      cfg=$(ha-manager config 2>/dev/null || true)
+      if [[ -n $HA_VM_ID ]] && grep -qF "vm:${HA_VM_ID}" <<<"$cfg"; then
+        ha-manager remove "vm:${HA_VM_ID}" 2>/dev/null || true
+      fi
+      if [[ -n $SERVICES_CT_ID ]] && grep -qF "ct:${SERVICES_CT_ID}" <<<"$cfg"; then
+        ha-manager remove "ct:${SERVICES_CT_ID}" 2>/dev/null || true
+      fi
+    fi
+    return 0
+  fi
+
   command -v ha-manager >/dev/null 2>&1 || {
     printf 'ha-manager not found; skip HA State registration.\n' >&2
     return 0
@@ -31,24 +51,20 @@ ensure_ha_resources() {
   cfg=$(ha-manager config 2>/dev/null || true)
 
   if ! grep -qE "^group:[[:space:]]*${HA_GROUP}\b" <<<"$cfg"; then
-    # Single-node friendly group (no relocate). Failover needs extra nodes.
     ha-manager groupadd "$HA_GROUP" --nodes "$node" --restricted 0 --nofailback ||
       ha-manager groupset "$HA_GROUP" --nodes "$node" --restricted 0 --nofailback || true
   fi
 
   cfg=$(ha-manager config 2>/dev/null || true)
 
-  # Only register once. Do not ha-manager set on every timer tick — that can
-  # flap CRM state and restart guests (browser connection resets).
   if [[ -n $HA_VM_ID ]] && qm status "$HA_VM_ID" >/dev/null 2>&1; then
     sid="vm:${HA_VM_ID}"
     if ! grep -qF "$sid" <<<"$cfg"; then
       ha-manager add "$sid" \
         --group "$HA_GROUP" \
         --state started \
-        --max_restart 1 \
-        --max_relocate 0 2>/dev/null ||
-        printf 'Note: could not HA-add %s (may already exist).\n' "$sid" >&2
+        --max_restart 0 \
+        --max_relocate 0 2>/dev/null || true
     fi
   fi
 
@@ -58,9 +74,8 @@ ensure_ha_resources() {
       ha-manager add "$sid" \
         --group "$HA_GROUP" \
         --state started \
-        --max_restart 1 \
-        --max_relocate 0 2>/dev/null ||
-        printf 'Note: could not HA-add %s (may already exist).\n' "$sid" >&2
+        --max_restart 0 \
+        --max_relocate 0 2>/dev/null || true
     fi
   fi
 }

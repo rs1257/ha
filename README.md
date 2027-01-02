@@ -114,10 +114,10 @@ stack. Default allocations are 2 vCPUs/4 GiB for HAOS and 4 vCPUs/6 GiB RAM /
 `pct exec <CTID> -- bash /opt/ha/scripts/stack.sh recover` and
 `diagnose-tls`.
 
-Proxmox **Summary → HA State** is set by `ha-manager` (group `ha-stack`,
-desired state `started`) via `scripts/proxmox_health.sh` / the host timer.
-Run `./install.sh health` after install/update. Detail snapshots stay under
-`/var/lib/ha-proxmox-stack/health/` (not VM/CT Notes).
+Proxmox **Summary → HA State** stays unmanaged by default (`ENABLE_PROXMOX_HA=false`)
+because single-node `ha-manager` restarts were causing connection resets. Set
+`ENABLE_PROXMOX_HA=true` in the persistent `.env` and run `./install.sh health`
+only if you want managed HA State. Snapshots: `/var/lib/ha-proxmox-stack/health/`.
 
 If Compose pulls fail with `no space left on device` inside the services LXC,
 reclaim Docker waste then grow the rootfs (defaults used to be 24 GiB):
