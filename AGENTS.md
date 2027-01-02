@@ -68,14 +68,19 @@ disabled by default.
 - Use `mise` and `uv` for project tools and Python dependencies.
 - Pre-commit runs through **prek** (not the `pre-commit` CLI). Config is
   `.pre-commit-config.yaml`; install hooks with `mise run hooks-install`.
-- Before finishing implementation work, run `mise run hooks` (`prek run
-  --all-files`) and fix every failure. Do not leave Ruff, Mypy, tests,
-  ShellCheck, shfmt, Hadolint, Compose, uv lock, Codespell, Bandit, or
-  Gitleaks red. CI runs the same command.
-- Local `.env` must satisfy Compose required vars so the `docker-compose-config`
-  hook passes (`OBSIDIAN_PASSWORD`, `OPEN_WEBUI_SECRET_KEY`, Authelia secrets,
-  and other `${VAR:?...}` keys). Copy from `.env.example` and replace
-  placeholders; never commit `.env`.
+- **CI gate (required):** GitHub Actions `.github/workflows/ci.yml` runs
+  `mise run setup` then `mise run hooks`, plus `docker build` for the API
+  image. Before finishing work, run the same locally and fix every failure:
+  `mise run setup && mise run hooks`. Do not leave Ruff, Mypy, tests,
+  ShellCheck, shfmt, Hadolint, Compose, uv lock, Codespell, Bandit, Gitleaks,
+  or the API image build red.
+- `mise run setup` creates/fills `.env` via `scripts/ensure_env.py` so Compose
+  `${VAR:?...}` keys are non-empty (`OBSIDIAN_PASSWORD`, `OPEN_WEBUI_SECRET_KEY`,
+  Authelia secrets, etc.). `.env.example` may leave secrets blank (Gitleaks);
+  never commit `.env`. After adding a new required Compose env var, update
+  `scripts/ensure_env.py` and `.env.example`.
+- The `docker-compose-config` hook runs `docker compose config --quiet` and
+  fails if required env vars are missing—same check CI uses after setup.
 - Run tests with `env LANGSMITH_TRACING=false uv run python -m unittest discover -s tests -v`.
 - Keep `uv.lock` synchronized when changing `pyproject.toml` (`uv lock`).
 - `mise run studio` is for local graph development; Docker runs the FastAPI

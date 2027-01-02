@@ -238,6 +238,49 @@ export_caddy_root_cert() {
   return 0
 }
 
+diagnose_tls() {
+  local domain bind_ip host ca
+  domain=$(env_value LAN_DOMAIN)
+  domain=${domain:-homelab.home.arpa}
+  bind_ip=$(env_value LAN_BIND_IP)
+  bind_ip=${bind_ip:-127.0.0.1}
+  ca="$(data_root)/caddy-root.crt"
+
+  printf 'LAN_DOMAIN=%s LAN_BIND_IP=%s\n' "$domain" "$bind_ip"
+  docker compose ps caddy authelia homepage open-webui vaultwarden uptime-kuma beszel 2>/dev/null || true
+  printf '\nCaddy last logs:\n'
+  docker compose logs caddy --tail 30 2>/dev/null || true
+  printf '\nAuthelia last logs:\n'
+  docker compose logs authelia --tail 30 2>/dev/null || true
+
+  if [[ ! -f $ca ]]; then
+    export_caddy_root_cert
+  fi
+  printf '\nCA file: %s (%s)\n' "$ca" "$([[ -f $ca ]] && echo present || echo MISSING)"
+
+  for host in \
+    "homepage.$domain" \
+    "auth.$domain" \
+    "openwebui.$domain" \
+    "vaultwarden.$domain" \
+    "uptime.$domain" \
+    "beszel.$domain"; do
+    printf '\n--- %s ---\n' "$host"
+    getent hosts "$host" 2>/dev/null || true
+    # Handshake only; do not require CA trust inside the LXC.
+    if echo | openssl s_client -connect "${bind_ip}:443" -servername "$host" -tls1_2 2>/dev/null |
+      openssl x509 -noout -subject -issuer -dates 2>/dev/null; then
+      printf 'TLS handshake: OK\n'
+    else
+      printf 'TLS handshake: FAILED\n'
+    fi
+  done
+
+  printf '\nIf handshake is OK here but browsers fail: install %s as a trusted root CA,\n' "$ca"
+  printf 'use https://hostname (not IP), and clear HSTS/QUIC for the site.\n'
+  printf 'Tailscale is not required for LAN SSL.\n'
+}
+
 compose_profiles=()
 if [[ -n $(env_value TAILSCALE_AUTHKEY) ]]; then
   compose_profiles=(--profile tailscale)
@@ -261,11 +304,14 @@ install | update)
 status)
   docker compose "${compose_profiles[@]}" ps
   ;;
+diagnose-tls)
+  diagnose_tls
+  ;;
 uninstall)
   docker compose --profile tailscale down
   ;;
 *)
-  echo "Usage: $0 {install|update|status|uninstall}" >&2
+  echo "Usage: $0 {install|update|status|diagnose-tls|uninstall}" >&2
   exit 2
   ;;
 esac

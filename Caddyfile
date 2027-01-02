@@ -17,6 +17,7 @@
 (tls_site) {
 	tls internal
 	header -Alt-Svc
+	header Strict-Transport-Security "max-age=0"
 }
 
 auth.{$LAN_DOMAIN} {
@@ -36,7 +37,6 @@ homeassistant.{$LAN_DOMAIN} {
 		header_up Host {host}
 		header_up X-Forwarded-Host {host}
 		header_up X-Forwarded-Proto {scheme}
-		# Long-lived Home Assistant websockets.
 		transport http {
 			read_timeout 0
 			write_timeout 0
@@ -96,14 +96,7 @@ vaultwarden.{$LAN_DOMAIN} {
 	reverse_proxy vaultwarden:80
 }
 
-# HTTP-only convenience for bare LAN IP (no TLS — https://IP causes protocol errors).
+# HTTP only for bare LAN IP. https://IP is not supported (causes protocol errors).
 http://{$LAN_BIND_IP} {
 	redir https://homepage.{$LAN_DOMAIN}{uri} 302
-}
-
-# Any other HTTPS name on this listener still gets a local cert (avoids raw
-# TCP/protocol errors when DNS points here but the vhost is unknown).
-https:// {
-	import tls_site
-	respond "Unknown host. Use https://<service>.{$LAN_DOMAIN}/" 404
 }

@@ -22,7 +22,7 @@ description = "Install tools, sync dependencies, and create .env"
 run = [
   "mise install",
   "uv sync",
-  "test -f .env || cp .env.example .env"
+  "python3 scripts/ensure_env.py"
 ]
 
 [tasks.dev]
