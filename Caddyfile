@@ -93,3 +93,9 @@ backrest.{$LAN_DOMAIN} {
 	import tls_site
 	reverse_proxy backrest:9898
 }
+
+# Unknown SNI / leftover HTTP/3 clients: speak TLS instead of bare TCP reset.
+https:// {
+	import tls_site
+	respond "Unknown host. Use https://homepage.{$LAN_DOMAIN}/" 421
+}

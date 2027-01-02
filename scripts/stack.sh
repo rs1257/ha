@@ -437,6 +437,41 @@ wait_core_ready() {
   fi
 }
 
+ensure_lan_proxy() {
+  # TLS + HTTP via the published LAN bind (catches docker-proxy / Caddy death
+  # that in-container wget misses).
+  local domain bind_ip code
+  domain=$(env_value LAN_DOMAIN)
+  domain=${domain:-homelab.home.arpa}
+  bind_ip=$(env_value LAN_BIND_IP)
+  bind_ip=${bind_ip:-127.0.0.1}
+  code=$(
+    python3 - "$bind_ip" "homepage.$domain" <<'PY' 2>/dev/null || true
+import socket, ssl, sys
+ip, server_name = sys.argv[1], sys.argv[2]
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE
+try:
+    with socket.create_connection((ip, 443), timeout=5) as raw:
+        with ctx.wrap_socket(raw, server_hostname=server_name) as sock:
+            sock.sendall(
+                f"GET / HTTP/1.1\r\nHost: {server_name}\r\n"
+                "Connection: close\r\nUser-Agent: ha-ensure-lan\r\n\r\n".encode()
+            )
+            data = sock.recv(128).decode("latin1", "replace")
+    if data.startswith("HTTP/"):
+        print(data.split(" ", 2)[1])
+    else:
+        print("bad")
+except Exception:
+    print("fail")
+PY
+  )
+  printf 'LAN https://homepage.%s via %s:443 → %s\n' "$domain" "$bind_ip" "${code:-fail}"
+  [[ $code == 200 || $code == 301 || $code == 302 || $code == 307 || $code == 308 ]]
+}
+
 diagnose_tls() {
   local domain bind_ip host ca
   domain=$(env_value LAN_DOMAIN)
@@ -577,7 +612,17 @@ install | update)
   if [[ $action == install || $(env_value OLLAMA_AUTO_PULL) == true ]]; then
     pull_model
   fi
-  docker compose "${compose_profiles[@]}" up -d --build --remove-orphans
+  # Bring Caddy up first and keep it outside the mass recreate so :443 stays up
+  # (full `compose up` was dropping LAN TLS → browser ERR_CONNECTION_RESET).
+  docker compose up -d --no-deps caddy >/dev/null
+  mapfile -t app_services < <(
+    docker compose "${compose_profiles[@]}" config --services 2>/dev/null | grep -v '^caddy$' || true
+  )
+  if ((${#app_services[@]} > 0)); then
+    docker compose "${compose_profiles[@]}" up -d --build --remove-orphans -- "${app_services[@]}"
+  else
+    docker compose "${compose_profiles[@]}" up -d --build --remove-orphans
+  fi
   configure_diun_ntfy
   # Recompute profiles after diun token may have been created.
   compose_profiles=()
@@ -598,6 +643,10 @@ install | update)
   reload_caddy
   export_caddy_root_cert
   wait_core_ready
+  if ! ensure_lan_proxy; then
+    printf 'LAN proxy check failed after update; running recover once...\n' >&2
+    recover_core
+  fi
   printf 'Optional profiles: tailscale=%s beszel-agent=%s diun=%s\n' \
     "$([[ -n $(env_value TAILSCALE_AUTHKEY) ]] && echo on || echo off)" \
     "$([[ -n $(env_value BESZEL_AGENT_TOKEN) && -n $(env_value BESZEL_AGENT_KEY) ]] && echo on || echo off)" \
@@ -607,7 +656,7 @@ install | update)
   printf 'OIDC ready: openwebui, dozzle, vaultwarden (auto); beszel (finish in UI).\n'
   printf '  https://openwebui.%s  https://dozzle.%s  https://vaultwarden.%s\n' \
     "$domain" "$domain" "$domain"
-  printf 'If a browser tab still shows connection reset after update: hard-refresh once (Caddy kept the listener when possible).\n'
+  printf 'Proxy kept up across update when possible. If a tab still errors: hard-refresh or private window.\n'
   ;;
 status)
   docker compose "${compose_profiles[@]}" ps

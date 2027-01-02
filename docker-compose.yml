@@ -416,6 +416,8 @@ services:
   caddy:
     image: caddy:2.11.9-alpine
     container_name: caddy
+    # TCP only — do not publish 443/udp (HTTP/3); browsers with cached h3 Alt-Svc
+    # were getting ERR_CONNECTION_RESET against a dead QUIC endpoint.
     ports:
       - "${LAN_BIND_IP:-127.0.0.1}:80:80/tcp"
       - "${LAN_BIND_IP:-127.0.0.1}:443:443/tcp"
@@ -438,6 +440,7 @@ services:
           "wget -q -O /dev/null http://127.0.0.1:2019/config/ || exit 1",
         ]
       start_period: 15s
+    stop_grace_period: 30s
     restart: unless-stopped
 
 networks:
