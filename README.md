@@ -107,10 +107,27 @@ The installer selects an active Proxmox storage that supports VM disks and LXC
 root filesystems, uses the first `vmbr*` bridge, allocates VM/container IDs,
 downloads the newest stable Home Assistant OS QCOW2 image available and a
 Debian LXC template, installs Docker inside the LXC, and starts the Compose
-stack. Default allocations are 2 vCPUs/4 GiB for HAOS and 4 vCPUs/6 GiB for
-the services LXC. Override these with `HA_VM_CORES`, `HA_VM_MEMORY`,
-`SERVICES_CT_CORES`, `SERVICES_CT_MEMORY`, `SERVICES_CT_DISK_GB`,
-`PVE_STORAGE`, `PVE_TEMPLATE_STORAGE`, and `PVE_BRIDGE`.
+stack. Default allocations are 2 vCPUs/4 GiB for HAOS and 4 vCPUs/6 GiB RAM /
+64 GiB disk for the services LXC (Ollama models, Open WebUI, Obsidian, and
+image pulls need headroom beyond a minimal rootfs). Override these with
+`HA_VM_CORES`, `HA_VM_MEMORY`, `SERVICES_CT_CORES`, `SERVICES_CT_MEMORY`,
+`SERVICES_CT_DISK_GB`, `PVE_STORAGE`, `PVE_TEMPLATE_STORAGE`, and `PVE_BRIDGE`.
+
+If Compose pulls fail with `no space left on device` inside the services LXC,
+reclaim Docker waste then grow the rootfs (defaults used to be 24 GiB):
+
+```sh
+# inside the services LXC (or: pct exec <CTID> -- bash -lc '...')
+df -h /
+docker system df
+docker builder prune -af
+docker image prune -af
+docker system prune -af --volumes   # only if you accept removing unused volumes
+
+# on the Proxmox host — grow rootfs (example +40G), then fix partition inside CT
+pct resize <CTID> rootfs +40G
+pct exec <CTID> -- bash -lc 'growpart /dev/sda 1 2>/dev/null || true; resize2fs "$(findmnt -no SOURCE /)" 2>/dev/null || xfs_growfs /'
+```
 
 Use the same checkout to apply Compose or application changes without
 reinstalling:

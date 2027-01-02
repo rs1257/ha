@@ -35,6 +35,9 @@ disabled by default.
   AdGuard rewrites and Google WiFi DNS stay manual; so do first-run HA
   onboarding and client trust stores.
 - Full backup = HAOS `vzdump` + archive of `/var/lib/ha-proxmox-stack` off-host.
+- Services LXC rootfs defaults to 64 GiB (`SERVICES_CT_DISK_GB`). Image pulls
+  (Ollama/Open WebUI/Obsidian) fail with `no space left on device` if the CT is
+  still on an older smaller disk — prune Docker then `pct resize` rootfs.
 
 ## Security and configuration
 
