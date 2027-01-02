@@ -1220,7 +1220,7 @@ EOF
   systemctl enable --now ha-proxmox-stack-health.timer
   # Immediate sample so Notes/description are not empty after install/update.
   systemctl start ha-proxmox-stack-health.service || true
-  echo "Proxmox health timer enabled (updates VM/CT Notes every 2 minutes)."
+  echo "Proxmox health timer enabled (HA State via ha-manager every 2 minutes)."
 }
 
 status_deployment() {

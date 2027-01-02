@@ -191,22 +191,22 @@ services:
     volumes:
       - "${DATA_ROOT:-.}/beszel-data:/beszel_data"
       - "${DATA_ROOT:-.}/beszel-socket:/beszel_socket"
-    healthcheck:
-      <<: *health_http
-      test:
-        [
-          "CMD-SHELL",
-          "wget -q -O /dev/null http://127.0.0.1:8090/ || exit 1",
-        ]
-      start_period: 20s
+    # healthcheck disabled until hub is configured / agent TOKEN+KEY set
+    # healthcheck:
+    #   <<: *health_http
+    #   test:
+    #     [
+    #       "CMD-SHELL",
+    #       "wget -q -O /dev/null http://127.0.0.1:8090/ || exit 1",
+    #     ]
+    #   start_period: 20s
     restart: unless-stopped
 
   beszel-agent:
     image: henrygd/beszel-agent:0.22.0
     container_name: beszel-agent
     depends_on:
-      beszel:
-        condition: service_healthy
+      - beszel
     environment:
       LISTEN: /beszel_socket/beszel.sock
       HUB_URL: http://beszel:8090
@@ -216,15 +216,16 @@ services:
       - "${DATA_ROOT:-.}/beszel-agent-data:/var/lib/beszel-agent"
       - "${DATA_ROOT:-.}/beszel-socket:/beszel_socket"
       - /var/run/docker.sock:/var/run/docker.sock:ro
-    healthcheck:
-      <<: *health_http
-      test:
-        [
-          "CMD-SHELL",
-          "test -S /beszel_socket/beszel.sock || exit 1",
-        ]
-      start_period: 30s
-      interval: 30s
+    # healthcheck disabled until TOKEN/KEY create the socket
+    # healthcheck:
+    #   <<: *health_http
+    #   test:
+    #     [
+    #       "CMD-SHELL",
+    #       "test -S /beszel_socket/beszel.sock || exit 1",
+    #     ]
+    #   start_period: 30s
+    #   interval: 30s
     restart: unless-stopped
 
   open-webui:

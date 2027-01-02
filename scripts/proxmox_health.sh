@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Run on the Proxmox host. Updates VM/CT descriptions with live health so the
-# Proxmox UI shows more than "none" for HAOS and the services stack.
+# Run on the Proxmox host. Registers HAOS VM + services LXC with ha-manager so
+# Summary → HA State is not "none" (shows started / error / …).
 set -Eeuo pipefail
 
 PERSIST_ROOT=${PERSIST_ROOT:-/var/lib/ha-proxmox-stack}
 STATE_FILE=${STATE_FILE:-$PERSIST_ROOT/state}
 HEALTH_DIR=${HEALTH_DIR:-$PERSIST_ROOT/health}
+HA_GROUP=${HA_GROUP:-ha-stack}
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 if [[ -f $STATE_FILE ]]; then
@@ -17,6 +18,61 @@ HA_VM_ID=${HA_VM_ID:-}
 SERVICES_CT_ID=${SERVICES_CT_ID:-}
 
 install -d -m 0755 "$HEALTH_DIR"
+
+# Summary "HA State" comes from pve-ha-manager, not Notes.
+ensure_ha_resources() {
+  local node cfg sid
+  command -v ha-manager >/dev/null 2>&1 || {
+    printf 'ha-manager not found; skip HA State registration.\n' >&2
+    return 0
+  }
+
+  node=$(hostname -s 2>/dev/null || hostname)
+  cfg=$(ha-manager config 2>/dev/null || true)
+
+  if ! grep -qE "^group:[[:space:]]*${HA_GROUP}\b" <<<"$cfg"; then
+    # Single-node friendly group (no relocate). Failover needs extra nodes.
+    ha-manager groupadd "$HA_GROUP" --nodes "$node" --restricted 0 --nofailback ||
+      ha-manager groupset "$HA_GROUP" --nodes "$node" --restricted 0 --nofailback || true
+  fi
+
+  cfg=$(ha-manager config 2>/dev/null || true)
+
+  if [[ -n $HA_VM_ID ]] && qm status "$HA_VM_ID" >/dev/null 2>&1; then
+    sid="vm:${HA_VM_ID}"
+    if ! grep -qE "^${sid//:/\\:}[[:space:]]*$|^${sid}:" <<<"$cfg" &&
+      ! grep -qF "$sid" <<<"$cfg"; then
+      ha-manager add "$sid" \
+        --group "$HA_GROUP" \
+        --state started \
+        --max_restart 3 \
+        --max_relocate 0 2>/dev/null ||
+        printf 'Note: could not HA-add %s (may already exist).\n' "$sid" >&2
+    else
+      ha-manager set "$sid" --state started --group "$HA_GROUP" 2>/dev/null || true
+    fi
+  fi
+
+  if [[ -n $SERVICES_CT_ID ]] && pct status "$SERVICES_CT_ID" >/dev/null 2>&1; then
+    sid="ct:${SERVICES_CT_ID}"
+    if ! grep -qF "$sid" <<<"$cfg"; then
+      ha-manager add "$sid" \
+        --group "$HA_GROUP" \
+        --state started \
+        --max_restart 3 \
+        --max_relocate 0 2>/dev/null ||
+        printf 'Note: could not HA-add %s (may already exist).\n' "$sid" >&2
+    else
+      ha-manager set "$sid" --state started --group "$HA_GROUP" 2>/dev/null || true
+    fi
+  fi
+}
+
+print_ha_state() {
+  command -v ha-manager >/dev/null 2>&1 || return 0
+  printf '\nProxmox HA manager status:\n'
+  ha-manager status 2>/dev/null || true
+}
 
 status_line() {
   local name=$1
@@ -141,49 +197,35 @@ services_health() {
   status_line services "$state" "$detail"
 }
 
-render_description() {
-  local title=$1
-  local state=$2
-  local detail=$3
-  cat <<EOF
-ha-proxmox-stack
-title: $title
-health: $state
-detail: $detail
-updated: $NOW
-EOF
-}
-
-apply_descriptions() {
-  local ha_state ha_detail svc_state svc_detail
-
-  ha_state=$(awk -F'|' '$1=="haos"{print $2}' "$HEALTH_DIR/latest.tsv")
-  ha_detail=$(awk -F'|' '$1=="haos"{print $3}' "$HEALTH_DIR/latest.tsv")
-  svc_state=$(awk -F'|' '$1=="services"{print $2}' "$HEALTH_DIR/latest.tsv")
-  svc_detail=$(awk -F'|' '$1=="services"{print $3}' "$HEALTH_DIR/latest.tsv")
-
+clear_descriptions() {
+  # One-shot cleanup if a prior version wrote Notes; keep user blank.
   if [[ -n $HA_VM_ID ]] && qm status "$HA_VM_ID" >/dev/null 2>&1; then
-    qm set "$HA_VM_ID" -description "$(render_description "Home Assistant OS" "$ha_state" "$ha_detail")" >/dev/null
+    if grep -q '^description:.*ha-proxmox-stack' < <(qm config "$HA_VM_ID" 2>/dev/null); then
+      qm set "$HA_VM_ID" -description "" >/dev/null 2>&1 || true
+    fi
   fi
   if [[ -n $SERVICES_CT_ID ]] && pct status "$SERVICES_CT_ID" >/dev/null 2>&1; then
-    pct set "$SERVICES_CT_ID" -description "$(render_description "HA services stack" "$svc_state" "$svc_detail")" >/dev/null
+    if grep -q '^description:.*ha-proxmox-stack' < <(pct config "$SERVICES_CT_ID" 2>/dev/null); then
+      pct set "$SERVICES_CT_ID" -description "" >/dev/null 2>&1 || true
+    fi
   fi
 }
 
 main() {
+  ensure_ha_resources
+  clear_descriptions
+
   {
     haos_health
     services_health
   } >"$HEALTH_DIR/latest.tsv"
 
   cp -f "$HEALTH_DIR/latest.tsv" "$HEALTH_DIR/latest-$NOW.tsv" 2>/dev/null || true
-  # Keep a short history
   find "$HEALTH_DIR" -name 'latest-*.tsv' -mtime +2 -delete 2>/dev/null || true
-
-  apply_descriptions
 
   printf 'Proxmox health @ %s\n' "$NOW"
   column -t -s '|' "$HEALTH_DIR/latest.tsv" 2>/dev/null || cat "$HEALTH_DIR/latest.tsv"
+  print_ha_state
 }
 
 main "$@"
