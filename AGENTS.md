@@ -25,8 +25,9 @@ disabled by default.
   synced by `./install.sh`; local WSL/Docker is not the LAN stack.
 - Persistent state: `/var/lib/ha-proxmox-stack/` (`state`, MACs, `data/`,
   `backups/`). Compose app data and `.env` live under `data/` (LXC `mp0`).
-- Operational entrypoints: `./install.sh {install,update,status,info,uninstall}`
-  on the Proxmox host; `scripts/stack.sh` only inside the services LXC.
+- Operational entrypoints:
+  `./install.sh {install,update,status,info,health,backup,uninstall}` on the
+  Proxmox host; `scripts/stack.sh` only inside the services LXC.
 - HA HTTP reverse-proxy trust is UI / `.storage/http` only (HA ≥2026.8). Never
   add YAML `http:` for trusted proxies; the installer updates the store via
   guest agent. Caddy terminates TLS with a local CA (clients must trust it).
@@ -34,7 +35,10 @@ disabled by default.
   wildcard rewrite (`*.${LAN_DOMAIN}` → services LXC IP) over per-host entries.
   AdGuard rewrites and Google WiFi DNS stay manual; so do first-run HA
   onboarding and client trust stores.
-- Full backup = HAOS `vzdump` + archive of `/var/lib/ha-proxmox-stack` off-host.
+- Full backup = weekly HAOS `vzdump` (`./install.sh backup` /
+  `scripts/proxmox_backup.sh`, keep 3 under `backups/`) + Backrest/restic for
+  Compose `data/` (`https://backrest.<LAN_DOMAIN>/`, repos in
+  `data/backrest-repos`) + copy dumps/repos off-host.
 - Services LXC rootfs defaults to 64 GiB (`SERVICES_CT_DISK_GB`). Image pulls
   fail with `no space left on device` on small disks — prune Docker then
   `pct resize` rootfs. Use `scripts/stack.sh recover` / `diagnose-tls` when

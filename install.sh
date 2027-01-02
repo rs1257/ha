@@ -518,7 +518,8 @@ sync_project() {
   tar -C "$PROJECT_ROOT" -czf "$archive" \
     Dockerfile .dockerignore Caddyfile docker-compose.yml .env.example README.md \
     homeassistant-http.md.example pyproject.toml uv.lock langgraph.json \
-    homepage authelia src scripts/stack.sh scripts/proxmox_health.sh
+    homepage authelia src scripts/stack.sh scripts/proxmox_health.sh \
+    scripts/proxmox_backup.sh
   pct push "$SERVICES_CT_ID" "$archive" /tmp/ha-proxmox-project.tar.gz
   pct exec "$SERVICES_CT_ID" -- bash -s <<'SYNC_PROJECT'
 set -Eeuo pipefail
@@ -710,7 +711,11 @@ PY
     /srv/ha-data/vaultwarden-data \
     /srv/ha-data/authelia-data \
     /srv/ha-data/tailscale-data \
-    /srv/ha-data/diun-data
+    /srv/ha-data/diun-data \
+    /srv/ha-data/backrest-data \
+    /srv/ha-data/backrest-config \
+    /srv/ha-data/backrest-cache \
+    /srv/ha-data/backrest-repos
 }
 
 configure_lxc_tun() {
@@ -1081,6 +1086,7 @@ install_or_update() {
   sync_project
   pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh install
   install_proxmox_health_timer
+  install_proxmox_backup_timer
 
   echo "Deployment is up."
   echo "Home Assistant VM ID: $HA_VM_ID"
@@ -1112,6 +1118,7 @@ update_deployment() {
   sync_project
   pct exec "$SERVICES_CT_ID" -- bash /opt/ha/scripts/stack.sh update
   install_proxmox_health_timer
+  install_proxmox_backup_timer
   echo "Home Assistant VM MAC: $HA_VM_MAC"
 }
 
@@ -1194,6 +1201,52 @@ EOF
   # Immediate sample so Notes/description are not empty after install/update.
   systemctl start ha-proxmox-stack-health.service || true
   echo "Proxmox health timer enabled (HA State via ha-manager every 2 minutes)."
+}
+
+install_proxmox_backup_timer() {
+  local unit_dir bin
+  unit_dir=/etc/systemd/system
+  bin=/usr/local/lib/ha-proxmox-stack/proxmox_backup.sh
+  install -d -m 0755 /usr/local/lib/ha-proxmox-stack
+  install -d -m 0750 "$BACKUP_DIR"
+  install -m 0755 "$PROJECT_ROOT/scripts/proxmox_backup.sh" "$bin"
+
+  cat >"$unit_dir/ha-proxmox-stack-backup.service" <<EOF
+[Unit]
+Description=HA Proxmox stack HAOS vzdump backup
+After=pve-cluster.service
+
+[Service]
+Type=oneshot
+Environment=PERSIST_ROOT=$PERSIST_ROOT
+Environment=HAOS_BACKUP_KEEP=3
+Environment=HAOS_VZDUMP_MODE=snapshot
+ExecStart=$bin
+EOF
+
+  cat >"$unit_dir/ha-proxmox-stack-backup.timer" <<'EOF'
+[Unit]
+Description=Weekly HAOS vzdump backup
+
+[Timer]
+OnCalendar=Sun 03:30
+Persistent=true
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  systemctl daemon-reload
+  systemctl enable --now ha-proxmox-stack-backup.timer
+  echo "Proxmox HAOS backup timer enabled (weekly vzdump → $BACKUP_DIR, keep 3)."
+}
+
+run_proxmox_backup() {
+  require_proxmox
+  load_state
+  install_proxmox_backup_timer
+  bash /usr/local/lib/ha-proxmox-stack/proxmox_backup.sh
 }
 
 status_deployment() {
@@ -1398,6 +1451,7 @@ info_deployment() {
   echo "Dozzle: https://dozzle.$lan_domain/"
   echo "Beszel: https://beszel.$lan_domain/"
   echo "Uptime Kuma: https://uptime.$lan_domain/"
+  echo "Backrest: https://backrest.$lan_domain/"
   echo "AdGuard DNS UI: https://dns.$lan_domain/"
   echo "Tailscale: set TAILSCALE_AUTHKEY then re-run update (node $(env_file_value TAILSCALE_HOSTNAME))"
   if [[ -n $services_address ]]; then
@@ -1408,12 +1462,16 @@ info_deployment() {
   echo
 
   echo "=== Backups ==="
+  echo "HAOS backup dir: $BACKUP_DIR"
   echo "HAOS backup count: $backup_count"
   if [[ -n $latest_backup ]]; then
     echo "Latest HAOS backup: $latest_backup"
   else
     echo "Latest HAOS backup: none"
   fi
+  echo "HAOS schedule: weekly timer ha-proxmox-stack-backup.timer (./install.sh backup)"
+  echo "App data: Backrest at https://backrest.$lan_domain/ (restic; local repos under data/backrest-repos)"
+  echo "Off-host: copy HAOS dumps + restic repos (or whole $PERSIST_ROOT) off the Proxmox host."
   echo
 
   if [[ -n $SERVICES_CT_ID ]] && is_lxc_running "$SERVICES_CT_ID"; then
@@ -1437,8 +1495,11 @@ health)
   install_proxmox_health_timer
   bash /usr/local/lib/ha-proxmox-stack/proxmox_health.sh
   ;;
+backup)
+  run_proxmox_backup
+  ;;
 *)
-  echo "Usage: $0 {install|update|status|info|health|uninstall [--yes]}" >&2
-  exit 2
+  echo "Usage: $0 {install|update|status|info|health|backup|uninstall [--yes]}" >&2
+  exit 1
   ;;
 esac

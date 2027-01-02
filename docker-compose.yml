@@ -386,6 +386,33 @@ services:
       interval: 60s
     restart: unless-stopped
 
+  # Restic web UI. Sources: /src/ha-data (DATA_ROOT). Local repos: /repos.
+  # Exclude backrest-* and ollama-data in the first plan (models are re-pullable).
+  backrest:
+    image: garethgeorge/backrest:v1.15.1-alpine
+    container_name: backrest
+    environment:
+      TZ: Europe/London
+      BACKREST_PORT: "9898"
+      BACKREST_DATA: /data
+      BACKREST_CONFIG: /config/config.json
+      XDG_CACHE_HOME: /cache
+    volumes:
+      - "${DATA_ROOT:-.}/backrest-data:/data"
+      - "${DATA_ROOT:-.}/backrest-config:/config"
+      - "${DATA_ROOT:-.}/backrest-cache:/cache"
+      - "${DATA_ROOT:-.}/backrest-repos:/repos"
+      - "${DATA_ROOT:-.}:/src/ha-data:ro"
+    healthcheck:
+      <<: *health_http
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -O /dev/null http://127.0.0.1:9898/ || exit 1",
+        ]
+      start_period: 30s
+    restart: unless-stopped
+
   caddy:
     image: caddy:2.11.9-alpine
     container_name: caddy

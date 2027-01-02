@@ -44,6 +44,12 @@
         href: https://192.168.86.148:8006
         description: Virtualization management
         ping: 192.168.86.148
+    - Backrest:
+        icon: mdi-backup-restore
+        href: https://backrest.{{HOMEPAGE_VAR_LAN_DOMAIN}}
+        description: Restic backups (app data)
+        siteMonitor: http://backrest:9898
+        ping: backrest
     - Caddy:
         icon: mdi-lock
         href: https://homepage.{{HOMEPAGE_VAR_LAN_DOMAIN}}

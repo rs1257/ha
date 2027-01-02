@@ -79,3 +79,8 @@ vaultwarden.{$LAN_DOMAIN} {
 	import tls_site
 	reverse_proxy vaultwarden:80
 }
+
+backrest.{$LAN_DOMAIN} {
+	import tls_site
+	reverse_proxy backrest:9898
+}

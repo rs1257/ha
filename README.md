@@ -142,6 +142,7 @@ reinstalling:
 ./install.sh update
 ./install.sh status
 ./install.sh info
+./install.sh backup   # HAOS vzdump now + ensure weekly timer
 ```
 
 `./install.sh info` prints guest IDs, MAC/IP addresses, probed Home Assistant
@@ -344,6 +345,35 @@ Diun watches Compose images every six hours and publishes to ntfy topic `diun`.
 The first stack update creates an ntfy user/token and stores `DIUN_NTFY_TOKEN`.
 Subscribe the ntfy app to `https://ntfy.homelab.home.arpa/diun` with your ntfy
 account.
+
+### Backups
+
+Two layers cover a full restore:
+
+| Layer | What | How |
+|---|---|---|
+| **HAOS VM** | Home Assistant OS disk | Weekly host timer `ha-proxmox-stack-backup.timer` (`vzdump` snapshot → `/var/lib/ha-proxmox-stack/backups`, keeps 3) |
+| **App data** | Compose volumes under `data/` (Vaultwarden, n8n, Authelia, …) | [Backrest](https://github.com/garethgeorge/backrest) (restic UI) at `https://backrest.homelab.home.arpa` |
+
+Run a HAOS dump immediately:
+
+```sh
+./install.sh backup
+```
+
+Backrest mounts the whole data tree read-only at `/src/ha-data` and local restic
+repos at `/repos` (`data/backrest-repos`). On first visit:
+
+1. Create the Backrest admin account.
+2. Add a repo (local path `/repos/ha-data` is fine; add S3/B2/rclone later for off-host).
+3. Add a plan for `/src/ha-data` with excludes:
+   - `backrest-data`, `backrest-config`, `backrest-cache`, `backrest-repos`
+   - `ollama-data` (models are large and re-pullable)
+4. Schedule daily/weekly runs; optionally wire ntfy hooks from Backrest.
+
+Off-host copy still matters: take HAOS dumps and restic repos (or the whole
+`/var/lib/ha-proxmox-stack` tree) off the Proxmox host. Uninstall keeps HAOS
+dumps and app data for reinstall restore.
 
 ## Pre-commit checks
 
