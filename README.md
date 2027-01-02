@@ -107,18 +107,12 @@ The installer selects an active Proxmox storage that supports VM disks and LXC
 root filesystems, uses the first `vmbr*` bridge, allocates VM/container IDs,
 downloads the newest stable Home Assistant OS QCOW2 image available and a
 Debian LXC template, installs Docker inside the LXC, and starts the Compose
-stack. Defaults target a **~12 GiB Proxmox host**: HAOS 2 vCPU/2 GiB, services
-LXC 4 vCPU/7 GiB RAM / 64 GiB disk (leave ~2–3 GiB for Proxmox itself).
-Override with `HA_VM_CORES`, `HA_VM_MEMORY`, `SERVICES_CT_CORES`,
-`SERVICES_CT_MEMORY`, `SERVICES_CT_DISK_GB`, `PVE_STORAGE`,
-`PVE_TEMPLATE_STORAGE`, and `PVE_BRIDGE`.
-
-Heavy apps are **Compose profiles** (off by default so the core proxy stays
-stable): `ai` = Ollama + Open WebUI + assistant-api; `obsidian` = Obsidian.
-Set `ENABLE_AI=true` and/or `ENABLE_OBSIDIAN=true` in `.env` (or
-`COMPOSE_PROFILES=ai,obsidian`) when you want them — avoid running both at once
-on 12 GiB. If browsers timeout or reset, check `pct exec <CTID> -- free -h` and
-run `pct exec <CTID> -- bash /opt/ha/scripts/stack.sh recover`.
+stack. Default allocations are 2 vCPUs/4 GiB for HAOS and 4 vCPUs/6 GiB RAM /
+64 GiB disk for the services LXC. Override with `HA_VM_CORES`, `HA_VM_MEMORY`,
+`SERVICES_CT_CORES`, `SERVICES_CT_MEMORY`, `SERVICES_CT_DISK_GB`, `PVE_STORAGE`,
+`PVE_TEMPLATE_STORAGE`, and `PVE_BRIDGE`. If the proxy path fails, run
+`pct exec <CTID> -- bash /opt/ha/scripts/stack.sh recover` and
+`diagnose-tls`.
 
 If Compose pulls fail with `no space left on device` inside the services LXC,
 reclaim Docker waste then grow the rootfs (defaults used to be 24 GiB):

@@ -4,4 +4,4 @@ color: sky
 headerStyle: boxedWidgets
 hideVersion: true
 disableIndexing: true
-# Default status style shows siteMonitor + ping latency (ms). Use "dot" or "basic" if preferred.
+# Shows siteMonitor + ping latency (ms). Alternatives: "dot" or "basic".
