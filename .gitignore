@@ -1,23 +1,34 @@
-config
-caddy-data
-caddy-config
-caddy-root.crt
-n8n-data
-ollama-data
-pihole-data
-whisper-data
-piper-data
-obsidian-data
-uptime-kuma-data
-ntfy-data
-beszel-data
-wud-data
+# Secrets and local env
 .env
 .env.*
 !.env.example
-logs
+
+# Python / tool caches
+.venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
 *cache*
-.venv
-__pycache__
+
+# Build artifacts
 /build/
 /dist/
+logs/
+*.log
+
+# Local leftover HA config (old container layout; production HA is HAOS)
+/config/
+
+# Caddy local CA export (never commit)
+caddy-root.crt
+
+# Compose / installer volume data (WSL or DATA_ROOT=.)
+*-data/
+adguard-work/
+adguard-conf/
+caddy-config/
+
+# Homepage runtime
+homepage/logs/

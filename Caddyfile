@@ -1,41 +1,60 @@
 {
 	local_certs
-	# HTTP/3 (QUIC) often surfaces as ERR_SSL_PROTOCOL_ERROR on phones/tablets
-	# when the local CA is untrusted or UDP/443 is filtered.
+	# HTTP/3 (QUIC) often surfaces as ERR_SSL_PROTOCOL_ERROR / failed websockets
+	# on phones when the local CA is untrusted or UDP/443 is filtered.
 	servers {
 		protocols h1 h2
 	}
 }
 
 {$LAN_DOMAIN}, homepage.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
 	reverse_proxy homepage:3000
 }
 
 homeassistant.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
 	reverse_proxy {$HOME_ASSISTANT_URL} {
 		header_up Host {host}
 		header_up X-Forwarded-Host {host}
 		header_up X-Forwarded-Proto {scheme}
+		# Long-lived Home Assistant websockets.
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
 	}
 }
 
 n8n.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
 	reverse_proxy n8n:5678
 }
 
 obsidian.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
 	reverse_proxy obsidian:3000
 }
 
 ntfy.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
 	reverse_proxy ntfy:80
 }
 
 dozzle.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
 	reverse_proxy dozzle:8080
 }
 
 dns.{$LAN_DOMAIN} {
+	tls internal
+	header -Alt-Svc
 	reverse_proxy adguardhome:80
 }
 

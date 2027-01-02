@@ -105,6 +105,32 @@ configure_dozzle_auth() {
   fi
 }
 
+export_caddy_root_cert() {
+  local data_root dest attempt
+  data_root=${DATA_ROOT:-}
+  if [[ -z $data_root ]]; then
+    data_root=$(sed -n 's/^DATA_ROOT=//p' "$PROJECT_DIR/.env" | tail -n 1)
+  fi
+  data_root=${data_root:-.}
+  dest="$data_root/caddy-root.crt"
+
+  docker compose up -d caddy >/dev/null
+  for attempt in {1..30}; do
+    if docker compose exec -T caddy \
+      test -f /data/caddy/pki/authorities/local/root.crt; then
+      docker compose cp \
+        caddy:/data/caddy/pki/authorities/local/root.crt \
+        "$dest"
+      chmod 0644 "$dest" || true
+      printf 'Caddy root CA exported to %s (install on client devices).\n' "$dest"
+      return 0
+    fi
+    sleep 1
+  done
+  printf 'Warning: Caddy root CA not ready; skip export to %s.\n' "$dest" >&2
+  return 0
+}
+
 case "$action" in
 install | update)
   prepare_dozzle_data
@@ -112,6 +138,7 @@ install | update)
   configure_dozzle_auth
   pull_model
   docker compose up -d --build --remove-orphans
+  export_caddy_root_cert
   ;;
 status)
   docker compose ps

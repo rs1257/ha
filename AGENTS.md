@@ -19,6 +19,22 @@ Keep the Home Assistant integration read-only. Do not add service calls or
 other state-changing operations to its tools. Telegram auto-send must remain
 disabled by default.
 
+## Deployment (Proxmox)
+
+- Production is Proxmox: HAOS VM + services LXC. This git tree is the source
+  synced by `./install.sh`; local WSL/Docker is not the LAN stack.
+- Persistent state: `/var/lib/ha-proxmox-stack/` (`state`, MACs, `data/`,
+  `backups/`). Compose app data and `.env` live under `data/` (LXC `mp0`).
+- Operational entrypoints: `./install.sh {install,update,status,info,uninstall}`
+  on the Proxmox host; `scripts/stack.sh` only inside the services LXC.
+- HA HTTP reverse-proxy trust is UI / `.storage/http` only (HA ≥2026.8). Never
+  add YAML `http:` for trusted proxies; the installer updates the store via
+  guest agent. Caddy terminates TLS with a local CA (clients must trust it).
+- Prefer hostnames under `LAN_DOMAIN` for HTTPS, not raw IPs. AdGuard rewrites
+  and Google WiFi DNS stay manual; so do first-run HA onboarding and client
+  trust stores.
+- Full backup = HAOS `vzdump` + archive of `/var/lib/ha-proxmox-stack` off-host.
+
 ## Security and configuration
 
 - Never put credentials, tokens, or private URLs with embedded credentials in

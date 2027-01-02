@@ -1266,6 +1266,11 @@ info_deployment() {
   else
     echo "HA proxy notes: missing (run update to generate)"
   fi
+  if [[ -f $DATA_DIR/caddy-root.crt ]]; then
+    echo "Caddy root CA: $DATA_DIR/caddy-root.crt"
+  else
+    echo "Caddy root CA: missing (run update after Caddy starts)"
+  fi
   echo
 
   echo "=== Service URLs ==="
