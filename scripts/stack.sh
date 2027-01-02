@@ -349,9 +349,21 @@ configure_diun_ntfy() {
   printf 'Configured Diun ntfy topic %s with a write token.\n' "$topic"
 }
 
+wait_http_ok() {
+  # wait_http_ok <service> <url> [attempts]
+  local service=$1 url=$2 attempts=${3:-30} _
+  for _ in $(seq 1 "$attempts"); do
+    if docker compose exec -T "$service" wget -q -O /dev/null "$url" 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 reload_caddy() {
-  # Caddyfile is bind-mounted. Always recreate so the current bind mount is
-  # attached. Start Authelia first when SSO gate is enabled.
+  # Prefer in-place reload. force-recreate drops every LAN TLS session and shows
+  # up in browsers as ERR_CONNECTION_RESET after ./install.sh update.
   local hosts
   if [[ ! -f $PROJECT_DIR/Caddyfile ]]; then
     printf 'Missing %s/Caddyfile\n' "$PROJECT_DIR" >&2
@@ -364,21 +376,28 @@ reload_caddy() {
   fi
   if grep -q 'forward_auth' "$PROJECT_DIR/Caddyfile"; then
     docker compose up -d --no-deps authelia >/dev/null
-    # Wait briefly for authz port.
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      if docker compose exec -T authelia wget -q -O /dev/null http://127.0.0.1:9091/ 2>/dev/null; then
-        break
-      fi
-      sleep 1
-    done
+    wait_http_ok authelia http://127.0.0.1:9091/ 15 || true
   fi
-  docker compose up -d --force-recreate --no-deps caddy
-  sleep 2
-  if docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-    printf 'Recreated and reloaded Caddy.\n'
+
+  # Ensure container exists with current image/env; do not recreate by default.
+  docker compose up -d --no-deps caddy >/dev/null
+  if ! wait_http_ok caddy http://127.0.0.1:2019/config/ 20; then
+    printf 'Caddy admin API not up; recreating once...\n' >&2
+    docker compose up -d --force-recreate --no-deps caddy >/dev/null
+    sleep 2
+  fi
+
+  if docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 &&
+    docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+    printf 'Caddy config reloaded (no container recreate).\n'
   else
-    printf 'Caddy recreated (reload skipped/failed).\n'
+    printf 'Caddy reload failed; recreating container once...\n' >&2
+    docker compose up -d --force-recreate --no-deps caddy >/dev/null
+    sleep 2
+    docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+    printf 'Caddy recreated.\n'
   fi
+  wait_http_ok caddy http://127.0.0.1:2019/config/ 15 || true
 }
 
 export_caddy_root_cert() {
@@ -386,7 +405,8 @@ export_caddy_root_cert() {
   root=$(data_root)
   dest="$root/caddy-root.crt"
 
-  reload_caddy || docker compose up -d caddy >/dev/null
+  # Never bounce Caddy just to copy the CA — that caused post-update resets.
+  docker compose up -d --no-deps caddy >/dev/null 2>&1 || true
   for attempt in {1..30}; do
     if docker compose exec -T caddy \
       test -f /data/caddy/pki/authorities/local/root.crt; then
@@ -401,6 +421,20 @@ export_caddy_root_cert() {
   done
   printf 'Warning: Caddy root CA not ready; skip export to %s.\n' "$dest" >&2
   return 0
+}
+
+wait_core_ready() {
+  printf 'Waiting for Homepage + Caddy...\n'
+  docker compose up -d --no-deps homepage caddy >/dev/null 2>&1 || true
+  wait_http_ok homepage http://127.0.0.1:3000/ 40 ||
+    printf 'Warning: Homepage not ready yet.\n' >&2
+  wait_http_ok caddy http://127.0.0.1:2019/config/ 20 ||
+    printf 'Warning: Caddy admin API not ready yet.\n' >&2
+  if docker compose exec -T caddy wget -q -O /dev/null http://homepage:3000/ 2>/dev/null; then
+    printf 'Proxy path OK (Caddy → Homepage).\n'
+  else
+    printf 'Warning: Caddy cannot reach Homepage yet.\n' >&2
+  fi
 }
 
 diagnose_tls() {
@@ -515,8 +549,10 @@ recover_core() {
   docker compose rm -f beszel-agent diun 2>/dev/null || true
   docker compose up -d --no-deps homepage ntfy caddy
   sleep 1
+  # One recreate only during recover (broken proxy), not on every update.
   docker compose up -d --force-recreate --no-deps caddy
   sleep 2
+  wait_core_ready
   printf '\nCaddy logs:\n'
   docker compose logs caddy --tail 20 2>/dev/null || true
   printf '\nAuthelia (OIDC only):\n'
@@ -561,6 +597,7 @@ install | update)
   fi
   reload_caddy
   export_caddy_root_cert
+  wait_core_ready
   printf 'Optional profiles: tailscale=%s beszel-agent=%s diun=%s\n' \
     "$([[ -n $(env_value TAILSCALE_AUTHKEY) ]] && echo on || echo off)" \
     "$([[ -n $(env_value BESZEL_AGENT_TOKEN) && -n $(env_value BESZEL_AGENT_KEY) ]] && echo on || echo off)" \
@@ -570,6 +607,7 @@ install | update)
   printf 'OIDC ready: openwebui, dozzle, vaultwarden (auto); beszel (finish in UI).\n'
   printf '  https://openwebui.%s  https://dozzle.%s  https://vaultwarden.%s\n' \
     "$domain" "$domain" "$domain"
+  printf 'If a browser tab still shows connection reset after update: hard-refresh once (Caddy kept the listener when possible).\n'
   ;;
 status)
   docker compose "${compose_profiles[@]}" ps
