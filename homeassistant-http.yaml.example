@@ -1,0 +1,11 @@
+# Add this block to Home Assistant configuration.yaml, then restart Core.
+# Without it, Caddy's HTTPS reverse proxy gets HTTP redirects or 400s and the
+# UI shows "Unable to connect".
+#
+# Replace SERVICES_LXC_IP with the services container LAN address (LAN_BIND_IP).
+# Replace CADDY_DOCKER_SUBNET with CADDY_NETWORK_SUBNET from .env.
+http:
+  use_x_forwarded_for: true
+  trusted_proxies:
+    - SERVICES_LXC_IP
+    - CADDY_DOCKER_SUBNET

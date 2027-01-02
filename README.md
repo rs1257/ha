@@ -131,9 +131,13 @@ its network addresses from the Proxmox host with:
 qm guest cmd <HAOS-VM-ID> network-get-interfaces
 ```
 
-On `./install.sh update`, if `HOME_ASSISTANT_DOCKER_URL` is unset or still has
-the default `homeassistant.local` value, the installer uses the guest-agent
-IPv4 address for the Home Assistant proxy. A custom URL is left unchanged.
+On `./install.sh update`, if `HOME_ASSISTANT_DOCKER_URL` is unset, still has
+the default `homeassistant.local` value, or already points at the HAOS guest IP
+on port 80/8123, the installer probes the HAOS guest-agent IPv4 address and
+picks a URL that serves Home Assistant without bouncing to another port. A
+fully custom URL on a different host is left unchanged. The installer also
+writes `/var/lib/ha-proxmox-stack/data/homeassistant-http.yaml` with the
+`trusted_proxies` snippet for the services LXC IP.
 
 Uninstall backs up HAOS, removes the managed VM and LXC, and preserves the
 Docker service data and HAOS backup for a later reinstall:
@@ -151,15 +155,17 @@ HAOS backup. The installer does not copy or change the existing WSL deployment.
 The installer generates the Obsidian password and stores persistent service
 data and its `.env` at `/var/lib/ha-proxmox-stack/data` on the Proxmox host.
 AdGuard Home is included as a LAN DNS resolver. It does not change client DNS
-until configured and selected in Google WiFi. After HAOS onboarding, set
-`HOME_ASSISTANT_DOCKER_URL` to the HAOS VM's reserved LAN address
-(`http://<HAOS-IP>:8123`) and set `HOME_ASSISTANT_TOKEN` in that `.env` if you
-want the assistant API and reverse proxy to connect to Home Assistant. The
-default `.local` hostname may not resolve from inside the LXC. The API remains
-bound to localhost inside the services LXC.
+until configured and selected in Google WiFi. After HAOS onboarding, confirm
+`HOME_ASSISTANT_DOCKER_URL` is the HAOS VM LAN address the installer probed
+(usually `http://<HAOS-IP>:8123`, or `http://<HAOS-IP>` when HA only answers on
+port 80) and set `HOME_ASSISTANT_TOKEN` in that `.env` if you want the assistant
+API to use Home Assistant tools. The default `.local` hostname may not resolve
+from inside the LXC. The API remains bound to localhost inside the services LXC.
 
-A fresh HAOS VM still needs its first-run account/onboarding. These
-security-sensitive actions are not automated.
+A fresh HAOS VM still needs its first-run account/onboarding. Complete that at
+the HAOS LAN IP over HTTP (for example `http://<HAOS-IP>:8123` or
+`http://<HAOS-IP>/`) before relying on `https://homeassistant.<LAN_DOMAIN>`.
+These security-sensitive actions are not automated.
 
 Reserve the services LXC's LAN address in Google WiFi DHCP settings. AdGuard
 Home's initial setup is at `http://<services-LXC-IP>:3000`; create an admin
@@ -194,11 +200,24 @@ or, after the DNS rewrite is active, at
 internet.
 
 After HAOS onboarding, add Whisper and Piper from the HAOS Apps store and add
-them as Wyoming integrations. Configure Home Assistant's HTTP integration to
-trust forwarded requests from the services LXC's LAN IP and enable
-`use_x_forwarded_for`; the Home Assistant HTTPS route will otherwise reject
-requests from Caddy. Create a long-lived Home Assistant token if the assistant
-API should use the read-only agent tools.
+them as Wyoming integrations. Home Assistant must trust Caddy or the HTTPS
+route redirects to HTTP / returns 400 and the UI shows "Unable to connect".
+Merge the generated snippet from
+`/var/lib/ha-proxmox-stack/data/homeassistant-http.yaml` (also checked in as
+`homeassistant-http.yaml.example`) into Home Assistant `configuration.yaml`:
+
+```yaml
+http:
+  use_x_forwarded_for: true
+  trusted_proxies:
+    - <SERVICES_LXC_IP>
+    - 172.30.0.0/24
+```
+
+Use the services LXC LAN IP for `<SERVICES_LXC_IP>` and the Compose
+`CADDY_NETWORK_SUBNET` value for the Docker subnet, then restart Home Assistant
+Core. Create a long-lived Home Assistant token if the assistant API should use
+the read-only agent tools.
 
 Caddy uses its internal certificate authority. Install its root certificate
 on each client device to avoid browser certificate warnings; the installer

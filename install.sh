@@ -212,6 +212,86 @@ raise SystemExit("QEMU Guest Agent reported no usable HAOS IPv4 address.")
 ' <<<"$interfaces"
 }
 
+# Prefer a HAOS URL that serves Home Assistant without bouncing to another port.
+# Some HA installs answer on :80 while :8123 only redirects there; Caddy following
+# that redirect to http:// breaks the HTTPS front door with a redirect loop.
+home_assistant_url_for_ip() {
+  local ip=$1
+  python3 - "$ip" <<'PY'
+import sys
+import urllib.error
+import urllib.request
+from urllib.parse import urlparse
+
+ip = sys.argv[1]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+opener = urllib.request.build_opener(NoRedirect)
+
+
+def probe(port):
+    url = f"http://{ip}:{port}/"
+    request = urllib.request.Request(url, method="GET")
+    try:
+        response = opener.open(request, timeout=3)
+    except urllib.error.HTTPError as exc:
+        # HTTPError is also a response; 3xx lands here when redirects are disabled.
+        response = exc
+    except Exception:
+        return None
+    try:
+        status = getattr(response, "status", None) or response.getcode()
+        location = response.headers.get("Location", "")
+    finally:
+        try:
+            response.close()
+        except Exception:
+            pass
+    return int(status), location
+
+
+def usable(port, status, location):
+    if status >= 500:
+        return False
+    if not location or status not in {301, 302, 303, 307, 308}:
+        return True
+    parsed = urlparse(location)
+    host = (parsed.hostname or "").lower()
+    if host and host not in {ip.lower(), "localhost", "127.0.0.1"}:
+        return False
+    redirect_port = parsed.port
+    if redirect_port is None:
+        redirect_port = 443 if parsed.scheme == "https" else 80
+    return redirect_port == port
+
+
+selected = None
+for port in (8123, 80):
+    result = probe(port)
+    if result is None:
+        continue
+    status, location = result
+    if usable(port, status, location):
+        selected = port
+        break
+    if selected is None:
+        selected = port
+
+if selected is None:
+    selected = 8123
+
+if selected == 80:
+    print(f"http://{ip}")
+else:
+    print(f"http://{ip}:{selected}")
+PY
+}
+
 is_lxc_running() {
   local status
   status=$(pct status "$1" 2>/dev/null) || return 1
@@ -437,7 +517,8 @@ sync_project() {
   TEMP_PATHS+=("$archive")
   tar -C "$PROJECT_ROOT" -czf "$archive" \
     Dockerfile .dockerignore Caddyfile docker-compose.yml .env.example README.md \
-    pyproject.toml uv.lock langgraph.json homepage src scripts/stack.sh
+    homeassistant-http.yaml.example pyproject.toml uv.lock langgraph.json \
+    homepage src scripts/stack.sh
   pct push "$SERVICES_CT_ID" "$archive" /tmp/ha-proxmox-project.tar.gz
   pct exec "$SERVICES_CT_ID" -- bash -s <<'SYNC_PROJECT'
 set -Eeuo pipefail
@@ -478,6 +559,7 @@ services_ip() {
 
 configure_env() {
   local ip_address home_assistant_url home_assistant_ip current_home_assistant_url
+  local caddy_network_subnet should_set_home_assistant_url=false
   ip_address=$(services_ip)
   [[ -n $ip_address ]] || fail "The services LXC did not receive an IPv4 address from DHCP."
 
@@ -486,14 +568,27 @@ configure_env() {
     install -m 0600 "$PROJECT_ROOT/.env.example" "$DATA_DIR/.env"
   fi
   current_home_assistant_url=$(sed -n 's/^HOME_ASSISTANT_DOCKER_URL=//p' "$DATA_DIR/.env" | tail -n 1)
+  caddy_network_subnet=$(sed -n 's/^CADDY_NETWORK_SUBNET=//p' "$DATA_DIR/.env" | tail -n 1)
+  caddy_network_subnet=${caddy_network_subnet:-172.30.0.0/24}
   home_assistant_url=""
-  if [[ -z $current_home_assistant_url || $current_home_assistant_url == "http://homeassistant.local:8123" ]]; then
-    if home_assistant_ip=$(haos_ipv4); then
-      home_assistant_url="http://$home_assistant_ip:8123"
-      echo "Using HAOS guest-agent IPv4 address for Home Assistant: $home_assistant_ip"
-    else
-      echo "Warning: HAOS IP is unavailable from QEMU Guest Agent; keeping the default Home Assistant URL." >&2
+  if home_assistant_ip=$(haos_ipv4); then
+    case "$current_home_assistant_url" in
+    "" | "http://homeassistant.local:8123" | "http://homeassistant.local" | \
+      "http://$home_assistant_ip" | "http://$home_assistant_ip:80" | \
+      "http://$home_assistant_ip:8123")
+      should_set_home_assistant_url=true
+      ;;
+    esac
+    if [[ $should_set_home_assistant_url == true ]]; then
+      if home_assistant_url=$(home_assistant_url_for_ip "$home_assistant_ip"); then
+        echo "Using Home Assistant URL: $home_assistant_url"
+      else
+        home_assistant_url="http://$home_assistant_ip:8123"
+        echo "Warning: could not probe Home Assistant ports; using $home_assistant_url" >&2
+      fi
     fi
+  elif [[ -z $current_home_assistant_url || $current_home_assistant_url == "http://homeassistant.local:8123" ]]; then
+    echo "Warning: HAOS IP is unavailable from QEMU Guest Agent; keeping the default Home Assistant URL." >&2
   fi
   python3 - "$DATA_DIR/.env" "$ip_address" "$home_assistant_url" <<'PY'
 from pathlib import Path
@@ -557,6 +652,32 @@ env_file.write_text("\n".join(updated) + "\n")
 env_file.chmod(0o600)
 PY
   chown 100000:100000 "$DATA_DIR/.env"
+
+  python3 - "$DATA_DIR/homeassistant-http.yaml" "$ip_address" "$caddy_network_subnet" <<'PY'
+from pathlib import Path
+import sys
+
+snippet = Path(sys.argv[1])
+lan_ip = sys.argv[2]
+caddy_subnet = sys.argv[3]
+snippet.write_text(
+    "\n".join(
+        [
+            "# Add this to Home Assistant configuration.yaml, then restart HA core.",
+            "# Required so Caddy's HTTPS reverse proxy is trusted.",
+            "http:",
+            "  use_x_forwarded_for: true",
+            "  trusted_proxies:",
+            f"    - {lan_ip}",
+            f"    - {caddy_subnet}",
+            "",
+        ]
+    )
+)
+snippet.chmod(0o644)
+PY
+  chown 100000:100000 "$DATA_DIR/homeassistant-http.yaml"
+  echo "Wrote Home Assistant proxy snippet to $DATA_DIR/homeassistant-http.yaml"
 
   pct exec "$SERVICES_CT_ID" -- install -d -o 1000 -g 1000 \
     /srv/ha-data/n8n-data \
