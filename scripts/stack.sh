@@ -217,18 +217,24 @@ configure_diun_ntfy() {
 }
 
 reload_caddy() {
-  # Caddyfile is bind-mounted; compose up does not reload it unless the
-  # container is recreated. Always load the on-disk Caddyfile after updates.
-  if ! docker compose up -d caddy >/dev/null; then
+  # Caddyfile is bind-mounted. `caddy reload` is a no-op when the in-container
+  # file never changed (stale /opt/ha). Always recreate so the current bind
+  # mount is attached, then reload from that file.
+  local hosts
+  if [[ ! -f $PROJECT_DIR/Caddyfile ]]; then
+    printf 'Missing %s/Caddyfile\n' "$PROJECT_DIR" >&2
     return 1
   fi
-  if docker compose exec -T caddy \
-    caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-    printf 'Reloaded Caddy configuration from Caddyfile.\n'
-    return 0
+  hosts=$(grep -E '^[a-zA-Z0-9_.*{}$.-]+[[:space:]]*\{' "$PROJECT_DIR/Caddyfile" | tr -d '{' | xargs || true)
+  printf 'Caddyfile hosts: %s\n' "${hosts:-none}"
+  if ! grep -q 'openwebui' "$PROJECT_DIR/Caddyfile"; then
+    printf 'WARNING: %s/Caddyfile has no openwebui site — sync the git tree before update.\n' "$PROJECT_DIR" >&2
   fi
-  printf 'Caddy reload failed; force-recreating caddy.\n' >&2
-  docker compose up -d --force-recreate --no-deps caddy >/dev/null
+  docker compose up -d --force-recreate --no-deps caddy
+  # Give the admin API a moment after recreate.
+  sleep 2
+  docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null
+  printf 'Recreated and reloaded Caddy.\n'
 }
 
 export_caddy_root_cert() {
@@ -262,11 +268,23 @@ diagnose_tls() {
   ca="$(data_root)/caddy-root.crt"
 
   printf 'LAN_DOMAIN=%s LAN_BIND_IP=%s\n' "$domain" "$bind_ip"
+  printf 'On-disk Caddyfile sites:\n'
+  if [[ -f $PROJECT_DIR/Caddyfile ]]; then
+    grep -E '^[a-zA-Z0-9_.*{}$.-]+[[:space:]]*\{' "$PROJECT_DIR/Caddyfile" | sed 's/[[:space:]]*{//' || true
+    printf 'openwebui present in file: %s\n' "$(grep -q openwebui "$PROJECT_DIR/Caddyfile" && echo yes || echo NO)"
+  else
+    printf 'MISSING %s/Caddyfile\n' "$PROJECT_DIR"
+  fi
+  printf 'In-container Caddyfile sites:\n'
+  docker compose exec -T caddy sh -c 'grep -E "^[a-zA-Z0-9_.*{}$.-]+[[:space:]]*\\{" /etc/caddy/Caddyfile 2>/dev/null | sed "s/[[:space:]]*{//"' || true
+  printf 'openwebui present in container: %s\n' \
+    "$(docker compose exec -T caddy grep -q openwebui /etc/caddy/Caddyfile 2>/dev/null && echo yes || echo NO)"
+
   docker compose ps caddy authelia homepage open-webui vaultwarden uptime-kuma beszel 2>/dev/null || true
   printf '\nCaddy last logs:\n'
-  docker compose logs caddy --tail 30 2>/dev/null || true
+  docker compose logs caddy --tail 40 2>/dev/null || true
   printf '\nAuthelia last logs:\n'
-  docker compose logs authelia --tail 30 2>/dev/null || true
+  docker compose logs authelia --tail 20 2>/dev/null || true
 
   if [[ ! -f $ca ]]; then
     export_caddy_root_cert
@@ -287,13 +305,13 @@ diagnose_tls() {
       openssl x509 -noout -subject -issuer -dates 2>/dev/null; then
       printf 'TLS handshake: OK\n'
     else
-      printf 'TLS handshake: FAILED\n'
+      printf 'TLS handshake: FAILED (no cert for this name — Caddyfile likely stale)\n'
     fi
   done
 
-  printf '\nIf handshake is OK here but browsers fail: install %s as a trusted root CA,\n' "$ca"
-  printf 'use https://hostname (not IP), and clear HSTS/QUIC for the site.\n'
-  printf 'Tailscale is not required for LAN SSL.\n'
+  printf '\nIf openwebui is NO in the Caddyfile above, run ./install.sh update from the\n'
+  printf 'git checkout that contains the new hosts, then re-run diagnose-tls.\n'
+  printf 'If handshake is OK but browsers fail: install %s as a trusted root CA.\n' "$ca"
 }
 
 compose_profiles=()
