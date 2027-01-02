@@ -41,7 +41,7 @@ repos:
         files: ^src/
 
   - repo: https://github.com/hadolint/hadolint
-    rev: v2.17.0
+    rev: v2.20.0
     hooks:
       - id: hadolint
 
