@@ -216,12 +216,27 @@ configure_diun_ntfy() {
   printf 'Configured Diun ntfy topic %s with a write token.\n' "$topic"
 }
 
+reload_caddy() {
+  # Caddyfile is bind-mounted; compose up does not reload it unless the
+  # container is recreated. Always load the on-disk Caddyfile after updates.
+  if ! docker compose up -d caddy >/dev/null; then
+    return 1
+  fi
+  if docker compose exec -T caddy \
+    caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+    printf 'Reloaded Caddy configuration from Caddyfile.\n'
+    return 0
+  fi
+  printf 'Caddy reload failed; force-recreating caddy.\n' >&2
+  docker compose up -d --force-recreate --no-deps caddy >/dev/null
+}
+
 export_caddy_root_cert() {
   local root dest attempt
   root=$(data_root)
   dest="$root/caddy-root.crt"
 
-  docker compose up -d caddy >/dev/null
+  reload_caddy || docker compose up -d caddy >/dev/null
   for attempt in {1..30}; do
     if docker compose exec -T caddy \
       test -f /data/caddy/pki/authorities/local/root.crt; then
@@ -296,6 +311,7 @@ install | update)
   docker compose "${compose_profiles[@]}" up -d --build --remove-orphans
   configure_diun_ntfy
   docker compose "${compose_profiles[@]}" up -d diun
+  reload_caddy
   export_caddy_root_cert
   if [[ ${#compose_profiles[@]} -eq 0 ]]; then
     printf 'Tailscale profile idle (set TAILSCALE_AUTHKEY in .env to enable).\n'
