@@ -624,6 +624,10 @@ values = {
 }
 if home_assistant_url:
     values["HOME_ASSISTANT_DOCKER_URL"] = home_assistant_url
+    # Hostname/IP only for Homepage ICMP ping (strip URL scheme/path/port).
+    ha_ping = home_assistant_url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+    if ha_ping:
+        values["HOMEPAGE_VAR_HA_PING"] = ha_ping
 for key in (
     "OBSIDIAN_PASSWORD",
     "OPEN_WEBUI_SECRET_KEY",

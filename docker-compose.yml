@@ -67,8 +67,15 @@ services:
     environment:
       HOMEPAGE_ALLOWED_HOSTS: "${HOMEPAGE_ALLOWED_HOSTS:-homelab.home.arpa,homepage.homelab.home.arpa}"
       HOMEPAGE_VAR_LAN_DOMAIN: "${LAN_DOMAIN:-homelab.home.arpa}"
+      # HTTP siteMonitor target for Home Assistant (from inside Docker).
+      HOMEPAGE_VAR_HA_MONITOR: "${HOME_ASSISTANT_DOCKER_URL:-http://homeassistant.local:8123}"
+      # ICMP ping target (host/IP only). Installer can set HAOS IP; hostname fallback.
+      HOMEPAGE_VAR_HA_PING: "${HOMEPAGE_VAR_HA_PING:-homeassistant.local}"
     volumes:
       - ./homepage:/app/config
+    # ICMP ping widgets need raw sockets inside the container.
+    cap_add:
+      - NET_RAW
     restart: unless-stopped
 
   adguardhome:
