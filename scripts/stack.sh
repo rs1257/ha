@@ -297,35 +297,55 @@ diagnose_tls() {
   getent hosts "homepage.$domain" 2>/dev/null || printf 'homepage.%s: NOT RESOLVED\n' "$domain"
   getent hosts "$bind_ip" 2>/dev/null || true
 
+  printf '\nHomepage env HOMEPAGE_ALLOWED_HOSTS=%s\n' \
+    "$(docker compose exec -T homepage sh -c 'printf %s "$HOMEPAGE_ALLOWED_HOSTS"' 2>/dev/null || echo unknown)"
+
   for host in \
     "homepage.$domain" \
     "$bind_ip" \
     "auth.$domain" \
-    "openwebui.$domain" \
-    "vaultwarden.$domain" \
-    "uptime.$domain" \
-    "beszel.$domain"; do
+    "openwebui.$domain"; do
     printf '\n--- %s ---\n' "$host"
     getent hosts "$host" 2>/dev/null || true
-    # Handshake only; do not require CA trust inside the LXC.
     if echo | openssl s_client -connect "${bind_ip}:443" -servername "$host" -tls1_2 2>/dev/null |
       openssl x509 -noout -subject -issuer -dates 2>/dev/null; then
       printf 'TLS handshake: OK\n'
-      code=$(
-        curl -sk --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' \
-          -H "Host: $host" "https://${bind_ip}/" 2>/dev/null || echo err
-      )
-      printf 'HTTP via SNI/Host %s: %s\n' "$host" "$code"
     else
-      printf 'TLS handshake: FAILED (no cert for this name — Caddyfile likely stale)\n'
+      printf 'TLS handshake: FAILED\n'
+      continue
     fi
+    # Prefer probing via the Caddy container (avoids LXC hairpin/NAT + missing curl).
+    code=$(
+      docker compose exec -T caddy wget -qSO- \
+        --header="Host: $host" \
+        "http://127.0.0.1/" 2>&1 |
+        sed -n 's/^\s*HTTP\/[0-9.]* //p' | head -n1 | awk '{print $1}'
+    )
+    if [[ -z $code ]]; then
+      code=$(
+        python3 - "$bind_ip" "$host" <<'PY' 2>/dev/null || true
+import socket, ssl, sys
+ip, server_name = sys.argv[1], sys.argv[2]
+ctx = ssl.create_default_context()
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE
+with socket.create_connection((ip, 443), timeout=5) as raw:
+    with ctx.wrap_socket(raw, server_hostname=server_name) as sock:
+        req = (
+            f"GET / HTTP/1.1\r\nHost: {server_name}\r\n"
+            "Connection: close\r\nUser-Agent: ha-diagnose\r\n\r\n"
+        )
+        sock.sendall(req.encode())
+        data = sock.recv(256).decode("latin1", "replace")
+print(data.split(" ", 2)[1] if data.startswith("HTTP/") else f"raw:{data[:40]!r}")
+PY
+      )
+    fi
+    printf 'HTTP status: %s\n' "${code:-failed}"
   done
 
-  printf '\nClient checklist if TLS OK here but browser fails on homepage.%s:\n' "$domain"
-  printf '  1) nslookup homepage.%s  → must be %s (AdGuard wildcard)\n' "$domain" "$bind_ip"
-  printf '  2) Install %s as trusted root CA\n' "$ca"
-  printf '  3) Use https://homepage.%s not http://\n' "$domain"
-  printf '  4) HOMEPAGE_ALLOWED_HOSTS must include homepage.%s and %s\n' "$domain" "$bind_ip"
+  printf '\nIf HTTP status is 200/30x here but the browser fails: install %s as a trusted root CA.\n' "$ca"
+  printf 'If HTTP status failed: check homepage/caddy logs and HOMEPAGE_ALLOWED_HOSTS.\n'
 }
 
 compose_profiles=()
@@ -335,8 +355,8 @@ fi
 
 recover_core() {
   # Recreate the proxy path and show host pressure without assuming OOM.
-  printf 'Recreating Caddy/Homepage and checking container health...\n'
-  docker compose up -d homepage
+  printf 'Force-recreating Homepage + Caddy and checking health...\n'
+  docker compose up -d --force-recreate --no-deps homepage
   reload_caddy
   printf '\nHost memory:\n'
   free -h 2>/dev/null || true
@@ -346,6 +366,9 @@ recover_core() {
   docker stats --no-stream 2>/dev/null || true
   printf '\nCompose ps:\n'
   docker compose ps 2>/dev/null || true
+  printf '\nInternal backend probes:\n'
+  docker compose exec -T homepage wget -qSO- http://127.0.0.1:3000/ 2>&1 | head -20 || true
+  docker compose exec -T caddy wget -qSO- http://homepage:3000/ 2>&1 | head -20 || true
   printf '\n'
   diagnose_tls
 }
