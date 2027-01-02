@@ -364,7 +364,8 @@ wait_http_ok() {
 reload_caddy() {
   # Prefer in-place reload. force-recreate drops every LAN TLS session and shows
   # up in browsers as ERR_CONNECTION_RESET after ./install.sh update.
-  local hosts
+  # Pass "recreate" to force one container bounce (recover path only).
+  local mode=${1:-reload} hosts
   if [[ ! -f $PROJECT_DIR/Caddyfile ]]; then
     printf 'Missing %s/Caddyfile\n' "$PROJECT_DIR" >&2
     return 1
@@ -379,19 +380,24 @@ reload_caddy() {
     wait_http_ok authelia http://127.0.0.1:9091/ 15 || true
   fi
 
-  # Ensure container exists with current image/env; do not recreate by default.
+  # Reattach to compose network / refresh bind mounts without recreating when possible.
   docker compose up -d --no-deps caddy >/dev/null
-  if ! wait_http_ok caddy http://127.0.0.1:2019/config/ 20; then
-    printf 'Caddy admin API not up; recreating once...\n' >&2
+
+  if [[ $mode == recreate ]] || ! wait_http_ok caddy http://127.0.0.1:2019/config/ 10; then
+    if [[ $mode == recreate ]]; then
+      printf 'Recreating Caddy (explicit recover)...\n' >&2
+    else
+      printf 'Caddy admin API not up; recreating once...\n' >&2
+    fi
     docker compose up -d --force-recreate --no-deps caddy >/dev/null
     sleep 2
   fi
 
   if docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 &&
     docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-    printf 'Caddy config reloaded (no container recreate).\n'
+    printf 'Caddy config reloaded (container kept).\n'
   else
-    printf 'Caddy reload failed; recreating container once...\n' >&2
+    printf 'Caddy reload failed after validate; recreating once...\n' >&2
     docker compose up -d --force-recreate --no-deps caddy >/dev/null
     sleep 2
     docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
@@ -437,39 +443,37 @@ wait_core_ready() {
   fi
 }
 
-ensure_lan_proxy() {
-  # TLS + HTTP via the published LAN bind (catches docker-proxy / Caddy death
-  # that in-container wget misses).
-  local domain bind_ip code
-  domain=$(env_value LAN_DOMAIN)
-  domain=${domain:-homelab.home.arpa}
-  bind_ip=$(env_value LAN_BIND_IP)
-  bind_ip=${bind_ip:-127.0.0.1}
-  code=$(
-    python3 - "$bind_ip" "homepage.$domain" <<'PY' 2>/dev/null || true
-import socket, ssl, sys
-ip, server_name = sys.argv[1], sys.argv[2]
-ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
-try:
-    with socket.create_connection((ip, 443), timeout=5) as raw:
-        with ctx.wrap_socket(raw, server_hostname=server_name) as sock:
-            sock.sendall(
-                f"GET / HTTP/1.1\r\nHost: {server_name}\r\n"
-                "Connection: close\r\nUser-Agent: ha-ensure-lan\r\n\r\n".encode()
-            )
-            data = sock.recv(128).decode("latin1", "replace")
-    if data.startswith("HTTP/"):
-        print(data.split(" ", 2)[1])
-    else:
-        print("bad")
-except Exception:
-    print("fail")
-PY
-  )
-  printf 'LAN https://homepage.%s via %s:443 → %s\n' "$domain" "$bind_ip" "${code:-fail}"
-  [[ $code == 200 || $code == 301 || $code == 302 || $code == 307 || $code == 308 ]]
+ensure_proxy_path() {
+  # In-Docker checks only. Do NOT dial LAN_BIND_IP from inside the LXC:
+  # hairpin to the published address often fails while real LAN clients work,
+  # and treating that as failure used to force-recreate Caddy (browser resets).
+  local ok=true
+  if ! docker compose exec -T caddy wget -q -O /dev/null http://127.0.0.1:2019/config/ 2>/dev/null; then
+    printf 'Caddy admin API: DOWN\n' >&2
+    ok=false
+  else
+    printf 'Caddy admin API: OK\n'
+  fi
+  if ! docker compose exec -T homepage wget -q -O /dev/null http://127.0.0.1:3000/ 2>/dev/null; then
+    printf 'Homepage :3000: DOWN\n' >&2
+    ok=false
+  else
+    printf 'Homepage :3000: OK\n'
+  fi
+  if ! docker compose exec -T caddy wget -q -O /dev/null http://homepage:3000/ 2>/dev/null; then
+    printf 'Caddy → Homepage: DOWN\n' >&2
+    ok=false
+  else
+    printf 'Caddy → Homepage: OK\n'
+  fi
+  # docker-proxy listening on host (no TLS hairpin required)
+  if grep -qE ':443\s' < <(ss -lnt 2>/dev/null); then
+    printf 'Host :443 listener: OK\n'
+  else
+    printf 'Host :443 listener: MISSING\n' >&2
+    ok=false
+  fi
+  [[ $ok == true ]]
 }
 
 diagnose_tls() {
@@ -579,15 +583,14 @@ fi
 
 recover_core() {
   # Restore the proxy path without depending on Authelia/OIDC health.
-  printf 'Stopping crash-loop optional services and recreating proxy path...\n'
+  printf 'Stopping crash-loop optional services and restoring proxy path...\n'
   docker compose stop beszel-agent diun 2>/dev/null || true
   docker compose rm -f beszel-agent diun 2>/dev/null || true
   docker compose up -d --no-deps homepage ntfy caddy
   sleep 1
-  # One recreate only during recover (broken proxy), not on every update.
-  docker compose up -d --force-recreate --no-deps caddy
-  sleep 2
+  reload_caddy recreate
   wait_core_ready
+  ensure_proxy_path || true
   printf '\nCaddy logs:\n'
   docker compose logs caddy --tail 20 2>/dev/null || true
   printf '\nAuthelia (OIDC only):\n'
@@ -612,8 +615,7 @@ install | update)
   if [[ $action == install || $(env_value OLLAMA_AUTO_PULL) == true ]]; then
     pull_model
   fi
-  # Bring Caddy up first and keep it outside the mass recreate so :443 stays up
-  # (full `compose up` was dropping LAN TLS → browser ERR_CONNECTION_RESET).
+  # Keep Caddy outside the mass recreate so :443 stays up across update.
   docker compose up -d --no-deps caddy >/dev/null
   mapfile -t app_services < <(
     docker compose "${compose_profiles[@]}" config --services 2>/dev/null | grep -v '^caddy$' || true
@@ -623,6 +625,8 @@ install | update)
   else
     docker compose "${compose_profiles[@]}" up -d --build --remove-orphans
   fi
+  # Reattach Caddy to the compose network if apps recreated it (no bounce).
+  docker compose up -d --no-deps caddy >/dev/null
   configure_diun_ntfy
   # Recompute profiles after diun token may have been created.
   compose_profiles=()
@@ -643,9 +647,9 @@ install | update)
   reload_caddy
   export_caddy_root_cert
   wait_core_ready
-  if ! ensure_lan_proxy; then
-    printf 'LAN proxy check failed after update; running recover once...\n' >&2
-    recover_core
+  if ! ensure_proxy_path; then
+    printf 'Proxy path degraded after update (not force-bouncing Caddy).\n' >&2
+    printf 'Run: bash /opt/ha/scripts/stack.sh recover\n' >&2
   fi
   printf 'Optional profiles: tailscale=%s beszel-agent=%s diun=%s\n' \
     "$([[ -n $(env_value TAILSCALE_AUTHKEY) ]] && echo on || echo off)" \
@@ -656,7 +660,7 @@ install | update)
   printf 'OIDC ready: openwebui, dozzle, vaultwarden (auto); beszel (finish in UI).\n'
   printf '  https://openwebui.%s  https://dozzle.%s  https://vaultwarden.%s\n' \
     "$domain" "$domain" "$domain"
-  printf 'Proxy kept up across update when possible. If a tab still errors: hard-refresh or private window.\n'
+  printf 'Caddy was not force-recreated on success. Browser reset after update → hard-refresh; install caddy-root.crt if cert errors.\n'
   ;;
 status)
   docker compose "${compose_profiles[@]}" ps
